@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Messenger Reply Generator — Settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="card">
+      <h1>Messenger Reply Generator</h1>
+      <p class="sub">Configure how replies are generated.</p>
+
+      <label for="apiKey">OpenAI API key</label>
+      <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off" />
+      <p class="hint">
+        Stored locally in your browser only. Get one at
+        <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener"
+          >platform.openai.com/api-keys</a
+        >.
+      </p>
+
+      <label for="model">Model</label>
+      <input id="model" type="text" placeholder="gpt-4o-mini" />
+      <p class="hint">e.g. gpt-4o-mini, gpt-4o, gpt-4.1-mini</p>
+
+      <h2 class="section">Persona</h2>
+
+      <label for="gender">Gender</label>
+      <select id="gender">
+        <option value="">Prefer not to say</option>
+        <option value="woman">Woman</option>
+        <option value="man">Man</option>
+        <option value="non-binary">Non-binary</option>
+        <option value="other">Other</option>
+      </select>
+
+      <label for="age">Age</label>
+      <input id="age" type="number" min="13" max="120" placeholder="e.g. 28" />
+
+      <label for="sassiness">Sassiness level: <span id="sassValue">3</span>/5</label>
+      <input id="sassiness" type="range" min="1" max="5" step="1" value="3" />
+      <p class="hint" id="sassLabel"></p>
+
+      <label for="systemPrompt">Style / instructions</label>
+      <textarea id="systemPrompt" rows="6"></textarea>
+      <p class="hint">Tell the model how to write in your voice.</p>
+
+      <div class="row">
+        <button id="save" type="button">Save</button>
+        <span id="status"></span>
+      </div>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

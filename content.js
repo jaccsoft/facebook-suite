@@ -1,0 +1,389 @@
+(() => {
+  const api = typeof browser !== "undefined" ? browser : chrome;
+  const BTN_ID = "mrg-generate-btn";
+  const COMMENTS_BTN_ID = "mrg-comments-btn";
+  const MAX_MESSAGES = 20;
+  const MAX_COMMENTS = 30;
+  const SIDEBAR_WIDTH = 360; // approx width of the chat list column
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+
+  function findComposer() {
+    const boxes = [...document.querySelectorAll('div[role="textbox"][contenteditable="true"]')];
+    // The message composer is the visible one near the bottom of the page.
+    return boxes
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
+      .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+  }
+
+  // Scrape recent messages using geometry: anything in the right pane, above the
+  // composer. Classify sender by horizontal alignment (right = me, left = them).
+  function scrapeConversation() {
+    const composer = findComposer();
+    if (!composer) return [];
+    const composerTop = composer.getBoundingClientRect().top;
+
+    const nodes = [...document.querySelectorAll('[dir="auto"]')]
+      .map((el) => ({ el, rect: el.getBoundingClientRect(), text: (el.innerText || "").trim() }))
+      .filter(({ rect, text }) => {
+        if (!text) return false;
+        if (rect.width === 0 || rect.height === 0) return false;
+        if (rect.top >= composerTop) return false; // skip composer/footer
+        if (rect.left < SIDEBAR_WIDTH) return false; // skip left sidebar
+        if (rect.top < 56) return false; // skip top nav/header
+        return true;
+      });
+
+    if (!nodes.length) return [];
+
+    // De-duplicate nested text nodes: keep the outermost element per text block.
+    const filtered = nodes.filter(
+      (n) => !nodes.some((o) => o !== n && o.el !== n.el && o.el.contains(n.el))
+    );
+
+    const areaLeft = Math.min(...filtered.map((n) => n.rect.left));
+    const areaRight = Math.max(...filtered.map((n) => n.rect.right));
+
+    const messages = filtered
+      .sort((a, b) => a.rect.top - b.rect.top)
+      .map(({ rect, text }) => {
+        const distRight = areaRight - rect.right;
+        const distLeft = rect.left - areaLeft;
+        return { sender: distRight < distLeft ? "me" : "them", text };
+      })
+      // Drop obvious noise: very short non-message fragments like reactions counts.
+      .filter((m) => m.text.length > 0 && m.text.length < 2000);
+
+    return messages.slice(-MAX_MESSAGES);
+  }
+
+  function insertTextInto(composer, text) {
+    if (!composer) return false;
+    composer.focus();
+
+    // Move caret to the editor before inserting.
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(composer);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    // Lexical/Draft editors respond to execCommand insertText / beforeinput.
+    const ok = document.execCommand("insertText", false, text);
+    if (!ok) {
+      composer.dispatchEvent(
+        new InputEvent("beforeinput", {
+          inputType: "insertText",
+          data: text,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      composer.dispatchEvent(
+        new InputEvent("input", { inputType: "insertText", data: text, bubbles: true })
+      );
+    }
+    return true;
+  }
+
+  function insertText(text) {
+    return insertTextInto(findComposer(), text);
+  }
+
+  function toast(message, isError) {
+    let t = document.getElementById("mrg-toast");
+    if (!t) {
+      t = document.createElement("div");
+      t.id = "mrg-toast";
+      document.body.appendChild(t);
+    }
+    t.textContent = message;
+    t.classList.toggle("mrg-toast-error", !!isError);
+    t.classList.add("mrg-toast-show");
+    clearTimeout(t._timer);
+    t._timer = setTimeout(() => t.classList.remove("mrg-toast-show"), 4000);
+  }
+
+  async function onGenerate(btn) {
+    const conversation = scrapeConversation();
+    if (!conversation.length) {
+      toast("Couldn't read any messages. Open a conversation first.", true);
+      return;
+    }
+
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Generating…";
+
+    try {
+      const res = await api.runtime.sendMessage({ type: "GENERATE_REPLY", conversation });
+      if (res?.ok) {
+        if (!insertText(res.reply)) {
+          toast("Generated, but couldn't find the message box.", true);
+        }
+      } else {
+        toast(res?.error || "Failed to generate a reply.", true);
+      }
+    } catch (e) {
+      toast(`Error: ${e.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = original;
+    }
+  }
+
+  // ---- Post comments: reply to every visible comment ---------------------
+
+  const COMMENT_NOISE =
+    /^(Like|Reply|Hide|Share|Comment|Follow|Edited|Author|Top fan|See more|See less|See translation|See original.*|Translated.*|Most relevant|All comments|Newest|View more comments|\d+\s*(repl(y|ies)|like|likes)?)$/i;
+
+  // True if `el` lives inside a nested article (a reply) within `topArticle`.
+  function insideNestedArticle(el, topArticle) {
+    let p = el.parentElement;
+    while (p && p !== topArticle) {
+      if (p.getAttribute && p.getAttribute("role") === "article") return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
+
+  // The scope to look inside: the open post dialog if present, else the page.
+  function commentsRoot() {
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(isVisible);
+    const withComments = dialogs.find((d) =>
+      d.querySelector('div[role="article"][aria-label^="Comment"]')
+    );
+    return withComments || document;
+  }
+
+  function findCommentArticles(root) {
+    return [...root.querySelectorAll('div[role="article"]')].filter((a) => {
+      const label = a.getAttribute("aria-label") || "";
+      return /^comment by/i.test(label) && isVisible(a);
+    });
+  }
+
+  function getAuthor(article) {
+    const label = article.getAttribute("aria-label") || "";
+    const author = label
+      .replace(/^comment by\s+/i, "")
+      .replace(/\s+\d+\s+(seconds?|minutes?|hours?|days?|weeks?|years?).*$/i, "")
+      .trim();
+    if (author) return author;
+    const link = article.querySelector('a[role="link"] span, a[role="link"]');
+    return (link?.textContent || "").trim();
+  }
+
+  function getCommentText(article, author) {
+    let els = [...article.querySelectorAll('div[dir="auto"]')].filter(
+      (el) => !insideNestedArticle(el, article)
+    );
+    // Keep outermost text blocks only (avoid nested duplicates).
+    els = els.filter((el) => !els.some((o) => o !== el && o.contains(el)));
+    const texts = els
+      .map((el) => (el.innerText || "").trim())
+      .filter(Boolean)
+      .filter((t) => t !== author)
+      .filter((t) => !COMMENT_NOISE.test(t))
+      .filter((t) => !/^\d+\s*(h|m|s|d|w|hr|hrs|min|mins|y)?$/i.test(t));
+    return [...new Set(texts)].join(" ").trim();
+  }
+
+  function findReplyButton(article) {
+    return [...article.querySelectorAll('div[role="button"], span[role="button"]')].find(
+      (el) =>
+        el.textContent.trim() === "Reply" &&
+        isVisible(el) &&
+        !insideNestedArticle(el, article)
+    );
+  }
+
+  // Click the comment's "Reply" link and return the reply composer that appears.
+  async function openReplyBox(article) {
+    const btn = findReplyButton(article);
+    if (!btn) return null;
+    const before = new Set(
+      document.querySelectorAll('div[role="textbox"][contenteditable="true"]')
+    );
+    btn.click();
+    for (let i = 0; i < 25; i++) {
+      await sleep(120);
+      const fresh = [
+        ...document.querySelectorAll('div[role="textbox"][contenteditable="true"]'),
+      ].find((b) => !before.has(b) && isVisible(b));
+      if (fresh) return fresh;
+    }
+    // Fallback: any visible composer inside this comment's subtree.
+    return (
+      [...article.querySelectorAll('div[role="textbox"][contenteditable="true"]')].find(
+        isVisible
+      ) || null
+    );
+  }
+
+  function getPostContext(root) {
+    const title = document.querySelector('[role="dialog"] h2, [role="dialog"] h1');
+    const t = (title?.innerText || "").trim();
+    return t && t.length < 200 ? t : "";
+  }
+
+  // Open one comment's reply box and drop an AI draft into it.
+  async function draftReplyInto(article, author, text, post) {
+    const box = await openReplyBox(article);
+    if (!box) return { ok: false, error: "Couldn't open the reply box." };
+    const res = await api.runtime.sendMessage({
+      type: "GENERATE_COMMENT_REPLY",
+      comment: { author, text },
+      post,
+    });
+    if (res?.ok && res.reply) {
+      insertTextInto(box, res.reply);
+      return { ok: true };
+    }
+    return { ok: false, error: res?.error || "Failed to generate a reply." };
+  }
+
+  async function onGenerateComments(btn) {
+    const root = commentsRoot();
+    const articles = findCommentArticles(root).slice(0, MAX_COMMENTS);
+    const comments = articles
+      .map((article) => {
+        const author = getAuthor(article);
+        return { article, author, text: getCommentText(article, author) };
+      })
+      .filter((c) => c.text);
+
+    if (!comments.length) {
+      toast("No comments with text found. Open a post's comments first.", true);
+      return;
+    }
+
+    const post = getPostContext(root);
+    const original = btn.textContent;
+    btn.disabled = true;
+
+    let done = 0;
+    let failed = 0;
+    for (let i = 0; i < comments.length; i++) {
+      const c = comments[i];
+      btn.textContent = `Replying… (${i + 1}/${comments.length})`;
+      try {
+        const res = await draftReplyInto(c.article, c.author, c.text, post);
+        if (res.ok) done++;
+        else failed++;
+      } catch (e) {
+        failed++;
+      }
+    }
+
+    btn.disabled = false;
+    btn.textContent = original;
+    toast(
+      `Drafted ${done} repl${done === 1 ? "y" : "ies"}${
+        failed ? `, ${failed} failed` : ""
+      }. Review and send each.`,
+      failed > 0 && done === 0
+    );
+  }
+
+  // Draft a reply to a single comment (the one whose inline button was clicked).
+  async function onReplyToComment(btn, article) {
+    const author = getAuthor(article);
+    const text = getCommentText(article, author);
+    if (!text) {
+      toast("This comment has no text to reply to.", true);
+      return;
+    }
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "✨ Drafting…";
+    try {
+      const res = await draftReplyInto(article, author, text, getPostContext(commentsRoot()));
+      if (!res.ok) toast(res.error, true);
+    } catch (e) {
+      toast(`Error: ${e.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = original;
+    }
+  }
+
+  function injectButton() {
+    if (document.getElementById(BTN_ID)) return;
+    // Messenger reply button only on the Messenger surface.
+    if (!/\/messages(\/|$)/.test(location.pathname) && !/messenger\.com/.test(location.host))
+      return;
+    if (!findComposer()) return;
+
+    const btn = document.createElement("button");
+    btn.id = BTN_ID;
+    btn.type = "button";
+    btn.textContent = "✨ Generate reply";
+    btn.title = "Generate an AI reply based on this conversation";
+    btn.addEventListener("click", () => onGenerate(btn));
+    document.body.appendChild(btn);
+  }
+
+  function injectCommentsButton() {
+    const existing = document.getElementById(COMMENTS_BTN_ID);
+    const hasComments = findCommentArticles(commentsRoot()).length > 0;
+    if (!hasComments) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) return;
+
+    const btn = document.createElement("button");
+    btn.id = COMMENTS_BTN_ID;
+    btn.type = "button";
+    btn.textContent = "✨ Reply to all comments";
+    btn.title = "Draft an AI reply under every visible comment, ready for you to send";
+    btn.addEventListener("click", () => onGenerateComments(btn));
+    document.body.appendChild(btn);
+  }
+
+  // Add a small "✨ AI reply" control next to each comment's native Reply link.
+  function injectPerCommentButtons() {
+    for (const article of findCommentArticles(commentsRoot())) {
+      if (article.querySelector(".mrg-comment-reply-btn")) continue;
+      const replyBtn = findReplyButton(article);
+      if (!replyBtn) continue;
+
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mrg-comment-reply-btn";
+      b.textContent = "✨ AI reply";
+      b.title = "Draft an AI reply to just this comment";
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onReplyToComment(b, article);
+      });
+      try {
+        replyBtn.insertAdjacentElement("afterend", b);
+      } catch (_) {
+        article.appendChild(b);
+      }
+    }
+  }
+
+  function tick() {
+    injectButton();
+    injectCommentsButton();
+    injectPerCommentButtons();
+  }
+
+  // Facebook is a SPA; re-check periodically as the DOM changes.
+  tick();
+  const observer = new MutationObserver(() => tick());
+  observer.observe(document.body, { childList: true, subtree: true });
+  setInterval(tick, 2000);
+})();

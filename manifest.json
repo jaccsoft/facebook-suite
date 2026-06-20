@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Messenger Reply Generator",
+  "version": "1.0.0",
+  "description": "Adds a button in Facebook Messenger that generates an AI reply based on your conversation, ready for you to review and send.",
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png"
+  },
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://www.facebook.com/*",
+    "https://api.openai.com/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.facebook.com/*",
+        "https://www.messenger.com/*"
+      ],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "messenger-reply-generator@local.dev",
+      "strict_min_version": "115.0"
+    }
+  }
+}
