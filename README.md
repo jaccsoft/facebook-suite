@@ -3,7 +3,9 @@
 Two AI helpers for Facebook, both **draft-only** — nothing is ever sent automatically:
 
 - **✨ Generate reply** on `facebook.com/messages`: reads the recent conversation, asks an AI
-  model for a reply in your voice, and drops it into the message box.
+  model for a reply in your voice, and drops it into the message box. Each popup chat window
+  (the little conversation bubbles that open anywhere on Facebook) gets its **own** button
+  that reads and replies to **that** conversation only.
 - **✨ Reply to all comments** when a post's comments are open: drafts a short reply under
   **every visible comment**, leaving each one ready for you to review and send.
 - **✨ AI reply** — an inline link next to each comment's native Reply button, to draft a

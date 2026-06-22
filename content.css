@@ -1,5 +1,6 @@
 #mrg-generate-btn,
-#mrg-comments-btn {
+#mrg-comments-btn,
+.mrg-window-btn {
   position: fixed;
   right: 24px;
   bottom: 90px;
@@ -26,20 +27,29 @@
 }
 
 #mrg-generate-btn:hover,
-#mrg-comments-btn:hover {
+#mrg-comments-btn:hover,
+.mrg-window-btn:hover {
   transform: translateY(-1px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 
 #mrg-generate-btn:active,
-#mrg-comments-btn:active {
+#mrg-comments-btn:active,
+.mrg-window-btn:active {
   transform: translateY(0);
 }
 
 #mrg-generate-btn:disabled,
-#mrg-comments-btn:disabled {
+#mrg-comments-btn:disabled,
+.mrg-window-btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* Per-window buttons are a touch smaller to fit popup chat windows. */
+.mrg-window-btn {
+  padding: 7px 12px;
+  font-size: 13px;
 }
 
 .mrg-comment-reply-btn {

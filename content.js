@@ -23,21 +23,40 @@
       .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
   }
 
-  // Scrape recent messages using geometry: anything in the right pane, above the
-  // composer. Classify sender by horizontal alignment (right = me, left = them).
-  function scrapeConversation() {
-    const composer = findComposer();
+  // Header/system noise that shows up inside popup chat windows.
+  const CHAT_NOISE =
+    /^(Active now|Active\s.*ago|Your chats aren.?t backed up|Back up your chats.*|Fix now|You (un)?sent a message|You deleted a message|Seen by.*|Seen|Delivered|Sent|Enter|\d{1,2}:\d{2}(\s?[AP]M)?)$/i;
+
+  // Scrape recent messages using geometry. Classify sender by horizontal
+  // alignment (right = me, left = them). Pass a popup dialog as `root` to scope
+  // scraping to that one conversation; omit it to read the main /messages pane.
+  function scrapeConversation(root = document) {
+    const scoped = root !== document;
+    const composer = scoped
+      ? [...root.querySelectorAll('div[role="textbox"][contenteditable="true"]')].find(isVisible)
+      : findComposer();
     if (!composer) return [];
     const composerTop = composer.getBoundingClientRect().top;
 
-    const nodes = [...document.querySelectorAll('[dir="auto"]')]
+    // Where the message area starts: below the header, and below the
+    // "back up your chats" banner if Facebook is showing one in this window.
+    let headerCut = scoped ? root.getBoundingClientRect().top + 44 : 56;
+    if (scoped) {
+      const banner = [...root.querySelectorAll('[role="button"]')].find((b) =>
+        /fix now/i.test(b.textContent || "")
+      );
+      if (banner) headerCut = Math.max(headerCut, banner.getBoundingClientRect().bottom + 4);
+    }
+
+    const nodes = [...root.querySelectorAll('[dir="auto"]')]
       .map((el) => ({ el, rect: el.getBoundingClientRect(), text: (el.innerText || "").trim() }))
       .filter(({ rect, text }) => {
         if (!text) return false;
         if (rect.width === 0 || rect.height === 0) return false;
         if (rect.top >= composerTop) return false; // skip composer/footer
-        if (rect.left < SIDEBAR_WIDTH) return false; // skip left sidebar
-        if (rect.top < 56) return false; // skip top nav/header
+        if (!scoped && rect.left < SIDEBAR_WIDTH) return false; // skip left sidebar
+        if (rect.top < headerCut) return false; // skip header/banner
+        if (CHAT_NOISE.test(text)) return false; // skip timestamps/system lines
         return true;
       });
 
@@ -138,6 +157,134 @@
       btn.disabled = false;
       btn.textContent = original;
     }
+  }
+
+  // ---- Per-conversation reply buttons (popup chat windows) ---------------
+  //
+  // Facebook's popup chat bubbles aren't reliably marked with role="dialog",
+  // so we anchor a button to each visible *message composer* instead. The
+  // composer is always present in an open chat, which makes detection robust.
+
+  const windowButtons = new Map(); // composer element -> button element
+  let winCounter = 0;
+  let dynStyle = null;
+
+  function ensureDynStyle() {
+    if (dynStyle && dynStyle.isConnected) return dynStyle;
+    dynStyle = document.getElementById("mrg-dyn-style");
+    if (!dynStyle) {
+      dynStyle = document.createElement("style");
+      dynStyle.id = "mrg-dyn-style";
+      (document.head || document.documentElement).appendChild(dynStyle);
+    }
+    return dynStyle;
+  }
+
+  // Walk up from a composer to the popup window container (the largest
+  // ancestor that's still roughly popup-sized). Used to scope scraping.
+  function getChatRoot(composer) {
+    let el = composer.parentElement;
+    let best = composer.parentElement;
+    while (el && el !== document.body) {
+      const r = el.getBoundingClientRect();
+      if (r.width >= 240 && r.width <= 480 && r.height >= 220) best = el;
+      el = el.parentElement;
+    }
+    return best || composer.parentElement;
+  }
+
+  // Returns [{ composer, root }] for each open popup conversation.
+  function getChatWindows() {
+    const composers = [
+      ...document.querySelectorAll('div[role="textbox"][contenteditable="true"]'),
+    ].filter(isVisible);
+
+    const wins = [];
+    for (const composer of composers) {
+      const desc = (
+        (composer.getAttribute("aria-label") || "") +
+        (composer.getAttribute("aria-placeholder") || "") +
+        (composer.getAttribute("placeholder") || "")
+      ).toLowerCase();
+      if (desc.includes("comment")) continue; // post-comment composer
+      if (composer.closest('div[role="article"]')) continue; // comment reply box
+
+      const root = getChatRoot(composer);
+      const rw = root.getBoundingClientRect().width;
+      if (rw > 520) continue; // main /messages pane — handled by the global button
+      wins.push({ composer, root });
+    }
+    return wins;
+  }
+
+  async function onGenerateWindow(btn, composer) {
+    const conversation = scrapeConversation(getChatRoot(composer));
+    if (!conversation.length) {
+      toast("Couldn't read this chat's messages.", true);
+      return;
+    }
+
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Generating…";
+    try {
+      const res = await api.runtime.sendMessage({ type: "GENERATE_REPLY", conversation });
+      if (res?.ok) {
+        if (!insertTextInto(composer, res.reply)) {
+          toast("Generated, but couldn't find this chat's message box.", true);
+        }
+      } else {
+        toast(res?.error || "Failed to generate a reply.", true);
+      }
+    } catch (e) {
+      toast(`Error: ${e.message}`, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = original;
+    }
+  }
+
+  // Anchor each button just above its chat's composer, via a generated
+  // stylesheet (keeps positioning out of inline styles).
+  function repositionWindowButtons() {
+    const style = ensureDynStyle();
+    let css = "";
+    for (const [composer, btn] of windowButtons) {
+      if (!composer.isConnected) continue;
+      const r = composer.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const right = Math.max(6, Math.round(window.innerWidth - r.right + 4));
+      const bottom = Math.max(6, Math.round(window.innerHeight - r.top + 8));
+      css += `#${btn.id}{right:${right}px;bottom:${bottom}px;}`;
+    }
+    style.textContent = css;
+  }
+
+  function updateChatWindowButtons() {
+    const windows = getChatWindows();
+    const seen = new Set(windows.map((w) => w.composer));
+
+    for (const { composer } of windows) {
+      if (windowButtons.has(composer)) continue;
+      const btn = document.createElement("button");
+      btn.id = `mrg-win-btn-${++winCounter}`;
+      btn.className = "mrg-window-btn";
+      btn.type = "button";
+      btn.textContent = "✨ Generate reply";
+      btn.title = "Generate an AI reply for this conversation";
+      btn.addEventListener("click", () => onGenerateWindow(btn, composer));
+      document.body.appendChild(btn);
+      windowButtons.set(composer, btn);
+    }
+
+    for (const [composer, btn] of [...windowButtons]) {
+      if (!seen.has(composer) || !composer.isConnected) {
+        btn.remove();
+        windowButtons.delete(composer);
+      }
+    }
+
+    repositionWindowButtons();
   }
 
   // ---- Post comments: reply to every visible comment ---------------------
@@ -379,6 +526,7 @@
     injectButton();
     injectCommentsButton();
     injectPerCommentButtons();
+    updateChatWindowButtons();
   }
 
   // Facebook is a SPA; re-check periodically as the DOM changes.
@@ -386,4 +534,9 @@
   const observer = new MutationObserver(() => tick());
   observer.observe(document.body, { childList: true, subtree: true });
   setInterval(tick, 2000);
+
+  // Keep per-window buttons glued to their windows as they move/scroll.
+  setInterval(repositionWindowButtons, 400);
+  window.addEventListener("scroll", repositionWindowButtons, { passive: true, capture: true });
+  window.addEventListener("resize", repositionWindowButtons, { passive: true });
 })();
