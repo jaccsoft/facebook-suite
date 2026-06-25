@@ -479,6 +479,26 @@
     document.body.appendChild(btn);
   }
 
+  // "Reply All" CTA — only on the main /messages list view with a chat list.
+  function injectReplyAllButton() {
+    const existing = document.getElementById(REPLYALL_BTN_ID);
+    const onMessages =
+      /\/messages(\/|$)/.test(location.pathname) || /messenger\.com/.test(location.host);
+    if (!onMessages || !hasConvList()) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) return;
+
+    const btn = document.createElement("button");
+    btn.id = REPLYALL_BTN_ID;
+    btn.type = "button";
+    btn.textContent = "✨ Reply All (unread)";
+    btn.title = "Draft an AI reply into each unread conversation, pausing for you to send";
+    btn.addEventListener("click", () => onReplyAll(btn));
+    document.body.appendChild(btn);
+  }
+
   function injectCommentsButton() {
     const existing = document.getElementById(COMMENTS_BTN_ID);
     const hasComments = findCommentArticles(commentsRoot()).length > 0;
@@ -524,6 +544,7 @@
 
   function tick() {
     injectButton();
+    injectReplyAllButton();
     injectCommentsButton();
     injectPerCommentButtons();
     updateChatWindowButtons();
