@@ -96,26 +96,57 @@
     return messages.slice(-MAX_MESSAGES);
   }
 
-  function insertTextInto(composer, text) {
-    if (!composer) return false;
-    composer.focus();
+  const normalize = (s) => (s || "").replace(/\s+/g, " ").trim();
 
-    // Move caret to the editor before inserting.
+  // Read the editor's current text (Lexical renders into nested nodes).
+  const composerText = (composer) =>
+    normalize(composer.innerText || composer.textContent || "");
+
+  // Wait for the editor to reconcile, then confirm our text landed. Lexical
+  // reconciles the DOM on a later tick, so we poll briefly instead of reading
+  // synchronously. `baseline` is the text present before we inserted.
+  async function insertionLanded(composer, text, baseline) {
+    const want = normalize(text);
+    if (!want) return true;
+    for (let i = 0; i < 12; i++) {
+      const cur = composerText(composer);
+      // Success = the editor now contains our text and it wasn't already there.
+      if (cur.includes(want) && cur !== baseline) return true;
+      await sleep(30);
+    }
+    return false;
+  }
+
+  function placeCaretAtEnd(composer) {
     const sel = window.getSelection();
     const range = document.createRange();
     range.selectNodeContents(composer);
     range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
+  }
 
-    // Lexical/Draft editors respond to execCommand insertText / beforeinput.
-    // Run ONE method only — layering them appends the text multiple times
-    // (we can't reliably verify insertion synchronously on Lexical, since
-    // React reconciles the DOM on a later tick).
-    if (document.execCommand("insertText", false, text)) return true;
+  // Insert `text` into a contenteditable composer, verifying it actually
+  // landed before reporting success. We try methods in order and STOP at the
+  // first one that verifiably works — layering them would append the text
+  // multiple times. Returns true only if insertion is confirmed in the DOM.
+  async function insertTextInto(composer, text) {
+    if (!composer) return false;
+    composer.focus();
+    placeCaretAtEnd(composer);
 
-    // Lexical ignores execCommand; a paste event is the reliable path.
+    const baseline = composerText(composer);
+
+    // Method 1: execCommand insertText (works on some Draft-based editors).
     try {
+      document.execCommand("insertText", false, text);
+    } catch (_) {}
+    if (await insertionLanded(composer, text, baseline)) return true;
+
+    // Method 2: a synthetic paste — the reliable path for Lexical.
+    try {
+      composer.focus();
+      placeCaretAtEnd(composer);
       const dt = new DataTransfer();
       dt.setData("text/plain", text);
       composer.dispatchEvent(
@@ -125,19 +156,23 @@
           cancelable: true,
         })
       );
-      return true;
     } catch (_) {}
+    if (await insertionLanded(composer, text, baseline)) return true;
 
-    // Last resort: a synthetic beforeinput.
-    composer.dispatchEvent(
-      new InputEvent("beforeinput", {
-        inputType: "insertText",
-        data: text,
-        bubbles: true,
-        cancelable: true,
-      })
-    );
-    return true;
+    // Method 3: last resort — a synthetic beforeinput.
+    try {
+      composer.focus();
+      placeCaretAtEnd(composer);
+      composer.dispatchEvent(
+        new InputEvent("beforeinput", {
+          inputType: "insertText",
+          data: text,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    } catch (_) {}
+    return insertionLanded(composer, text, baseline);
   }
 
   function insertText(text) {
@@ -172,7 +207,7 @@
     try {
       const res = await api.runtime.sendMessage({ type: "GENERATE_REPLY", conversation });
       if (res?.ok) {
-        if (!insertText(res.reply)) {
+        if (!(await insertText(res.reply))) {
           toast("Generated, but couldn't insert the text into the message box.", true);
         }
       } else {
@@ -257,7 +292,7 @@
     try {
       const res = await api.runtime.sendMessage({ type: "GENERATE_REPLY", conversation });
       if (res?.ok) {
-        if (!insertTextInto(composer, res.reply)) {
+        if (!(await insertTextInto(composer, res.reply))) {
           toast("Generated, but couldn't insert the text into this chat's message box.", true);
         }
       } else {
@@ -462,7 +497,12 @@
   }
 
   function getPostContext(root) {
-    const title = document.querySelector('[role="dialog"] h2, [role="dialog"] h1');
+    // `root` is the open post dialog element (from commentsRoot()) or document.
+    // Scope the title lookup to it so we don't pick up an unrelated dialog.
+    const title =
+      root && root !== document
+        ? root.querySelector("h2, h1")
+        : document.querySelector('[role="dialog"] h2, [role="dialog"] h1');
     const t = (title?.innerText || "").trim();
     return t && t.length < 200 ? t : "";
   }
@@ -478,7 +518,7 @@
       post,
     });
     if (res?.ok && res.reply) {
-      if (!insertTextInto(box, res.reply)) {
+      if (!(await insertTextInto(box, res.reply))) {
         return { ok: false, error: "Generated, but couldn't insert the reply." };
       }
       return { ok: true };
