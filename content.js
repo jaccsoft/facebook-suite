@@ -2,6 +2,7 @@
   const api = typeof browser !== "undefined" ? browser : chrome;
   const BTN_ID = "mrg-generate-btn";
   const COMMENTS_BTN_ID = "mrg-comments-btn";
+  const LIKE_ALL_BTN_ID = "mrg-like-all-btn";
   const MAX_MESSAGES = 20;
   const MAX_COMMENTS = 30;
   const SIDEBAR_WIDTH = 360; // approx width of the chat list column
@@ -12,13 +13,25 @@
     return r.width > 0 && r.height > 0;
   };
 
+  // Popup chat windows are position:fixed and narrow; the main /messages
+  // composer lives in normal flow. Used to avoid grabbing a popup composer.
+  function isInPopup(el) {
+    let e = el.parentElement;
+    while (e && e !== document.body) {
+      if (getComputedStyle(e).position === "fixed" && e.getBoundingClientRect().width <= 520)
+        return true;
+      e = e.parentElement;
+    }
+    return false;
+  }
+
   function findComposer() {
     const boxes = [...document.querySelectorAll('div[role="textbox"][contenteditable="true"]')];
-    // The message composer is the visible one near the bottom of the page.
+    // The main message composer: visible, not inside a popup, lowest on screen.
     return boxes
       .filter((el) => {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
+        return r.width > 0 && r.height > 0 && !isInPopup(el);
       })
       .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
   }
@@ -96,20 +109,34 @@
     sel.addRange(range);
 
     // Lexical/Draft editors respond to execCommand insertText / beforeinput.
-    const ok = document.execCommand("insertText", false, text);
-    if (!ok) {
+    // Run ONE method only — layering them appends the text multiple times
+    // (we can't reliably verify insertion synchronously on Lexical, since
+    // React reconciles the DOM on a later tick).
+    if (document.execCommand("insertText", false, text)) return true;
+
+    // Lexical ignores execCommand; a paste event is the reliable path.
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
       composer.dispatchEvent(
-        new InputEvent("beforeinput", {
-          inputType: "insertText",
-          data: text,
+        new ClipboardEvent("paste", {
+          clipboardData: dt,
           bubbles: true,
           cancelable: true,
         })
       );
-      composer.dispatchEvent(
-        new InputEvent("input", { inputType: "insertText", data: text, bubbles: true })
-      );
-    }
+      return true;
+    } catch (_) {}
+
+    // Last resort: a synthetic beforeinput.
+    composer.dispatchEvent(
+      new InputEvent("beforeinput", {
+        inputType: "insertText",
+        data: text,
+        bubbles: true,
+        cancelable: true,
+      })
+    );
     return true;
   }
 
@@ -140,13 +167,13 @@
 
     const original = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "Generating…";
+    btn.textContent = "⏳";
 
     try {
       const res = await api.runtime.sendMessage({ type: "GENERATE_REPLY", conversation });
       if (res?.ok) {
         if (!insertText(res.reply)) {
-          toast("Generated, but couldn't find the message box.", true);
+          toast("Generated, but couldn't insert the text into the message box.", true);
         }
       } else {
         toast(res?.error || "Failed to generate a reply.", true);
@@ -231,7 +258,7 @@
       const res = await api.runtime.sendMessage({ type: "GENERATE_REPLY", conversation });
       if (res?.ok) {
         if (!insertTextInto(composer, res.reply)) {
-          toast("Generated, but couldn't find this chat's message box.", true);
+          toast("Generated, but couldn't insert the text into this chat's message box.", true);
         }
       } else {
         toast(res?.error || "Failed to generate a reply.", true);
@@ -322,7 +349,7 @@
     const label = article.getAttribute("aria-label") || "";
     const author = label
       .replace(/^comment by\s+/i, "")
-      .replace(/\s+\d+\s+(seconds?|minutes?|hours?|days?|weeks?|years?).*$/i, "")
+      .replace(/\s+\d+\s*(seconds?|sec|minutes?|min|hours?|hrs?|h|m|s|days?|d|weeks?|w|months?|years?|y)\b.*$/i, "")
       .trim();
     if (author) return author;
     const link = article.querySelector('a[role="link"] span, a[role="link"]');
@@ -353,10 +380,56 @@
     );
   }
 
+  // A comment's reaction toggle reads "Like" when un-reacted, or the chosen
+  // reaction's name ("Love", "Haha", …) once you've reacted.
+  const REACTION_WORDS = ["Like", "Love", "Care", "Haha", "Wow", "Sad", "Angry"];
+
+  // The comment's reaction toggle. Skips nested replies' buttons.
+  function findReactionToggle(article) {
+    return [...article.querySelectorAll('div[role="button"], span[role="button"]')].find(
+      (el) => {
+        const t = el.textContent.trim().toLowerCase();
+        return (
+          REACTION_WORDS.some((w) => w.toLowerCase() === t) &&
+          isVisible(el) &&
+          !insideNestedArticle(el, article)
+        );
+      }
+    );
+  }
+
+  // Gray text = un-reacted; FB colors the toggle (blue/red/…) once reacted.
+  // Detect "colored" by checking the RGB channels aren't near-equal.
+  function isColored(color) {
+    const m = (color || "").match(/\d+/g);
+    if (!m || m.length < 3) return false;
+    const [r, g, b] = m.map(Number);
+    return Math.max(r, g, b) - Math.min(r, g, b) > 12;
+  }
+
+  // True if this comment already has ANY reaction (Like/Love/Haha/…), so that
+  // clicking would change or remove it. Combines three independent signals
+  // because FB's markup varies across builds and themes.
+  function isAlreadyReacted(toggle, article) {
+    if (!toggle) return false;
+    const label = toggle.textContent.trim();
+    if (label && !/^like$/i.test(label)) return true; // reacted with a non-Like emoji
+    // Walk up only within this comment so the post's own (aria-pressed)
+    // like button can't false-positive us into skipping.
+    let p = toggle;
+    while (p && p !== article) {
+      const ap = p.getAttribute && p.getAttribute("aria-pressed");
+      if (ap === "true") return true;
+      p = p.parentElement;
+    }
+    return isColored(getComputedStyle(toggle).color); // liked-blue with "Like" text
+  }
+
   // Click the comment's "Reply" link and return the reply composer that appears.
   async function openReplyBox(article) {
     const btn = findReplyButton(article);
     if (!btn) return null;
+    const ar = article.getBoundingClientRect();
     const before = new Set(
       document.querySelectorAll('div[role="textbox"][contenteditable="true"]')
     );
@@ -365,7 +438,14 @@
       await sleep(120);
       const fresh = [
         ...document.querySelectorAll('div[role="textbox"][contenteditable="true"]'),
-      ].find((b) => !before.has(b) && isVisible(b));
+      ].find((b) => {
+        if (!isVisible(b)) return false;
+        if (!before.has(b)) return true; // a brand-new composer appeared
+        // FB sometimes reuses one shared composer and just moves it under the
+        // clicked comment; accept it if it now sits in this comment's bounds.
+        const r = b.getBoundingClientRect();
+        return r.top >= ar.top - 20 && r.bottom <= ar.bottom + 240;
+      });
       if (fresh) return fresh;
     }
     // Fallback: any visible composer inside this comment's subtree.
@@ -382,7 +462,8 @@
     return t && t.length < 200 ? t : "";
   }
 
-  // Open one comment's reply box and drop an AI draft into it.
+  // Open one comment's reply box and drop an AI draft into it. FB keeps
+  // multiple inline reply boxes open, so we can batch drafts directly.
   async function draftReplyInto(article, author, text, post) {
     const box = await openReplyBox(article);
     if (!box) return { ok: false, error: "Couldn't open the reply box." };
@@ -392,7 +473,9 @@
       post,
     });
     if (res?.ok && res.reply) {
-      insertTextInto(box, res.reply);
+      if (!insertTextInto(box, res.reply)) {
+        return { ok: false, error: "Generated, but couldn't insert the reply." };
+      }
       return { ok: true };
     }
     return { ok: false, error: res?.error || "Failed to generate a reply." };
@@ -421,7 +504,7 @@
     let failed = 0;
     for (let i = 0; i < comments.length; i++) {
       const c = comments[i];
-      btn.textContent = `Replying… (${i + 1}/${comments.length})`;
+      btn.textContent = `Drafting… (${i + 1}/${comments.length})`;
       try {
         const res = await draftReplyInto(c.article, c.author, c.text, post);
         if (res.ok) done++;
@@ -438,6 +521,48 @@
         failed ? `, ${failed} failed` : ""
       }. Review and send each.`,
       failed > 0 && done === 0
+    );
+  }
+
+  // Like every visible comment that isn't already liked.
+  async function onLikeAllComments(btn) {
+    const root = commentsRoot();
+    const articles = findCommentArticles(root).slice(0, MAX_COMMENTS);
+    if (!articles.length) {
+      toast("No comments found. Open a post's comments first.", true);
+      return;
+    }
+
+    const original = btn.textContent;
+    btn.disabled = true;
+
+    let liked = 0;
+    let skipped = 0;
+    for (let i = 0; i < articles.length; i++) {
+      btn.textContent = `Liking… (${i + 1}/${articles.length})`;
+      const toggle = findReactionToggle(articles[i]);
+      // Skip anything already reacted to (Like, Love, Haha, …) so we never
+      // change or remove an existing reaction.
+      if (!toggle || isAlreadyReacted(toggle, articles[i])) {
+        skipped++;
+        continue;
+      }
+      try {
+        toggle.click();
+        liked++;
+        await sleep(250); // small gap so FB registers each click
+      } catch (_) {
+        skipped++;
+      }
+    }
+
+    btn.disabled = false;
+    btn.textContent = original;
+    toast(
+      `Liked ${liked} comment${liked === 1 ? "" : "s"}${
+        skipped ? `, skipped ${skipped}` : ""
+      }.`,
+      liked === 0
     );
   }
 
@@ -463,40 +588,40 @@
     }
   }
 
+  // The composer's "Like" (thumbs-up) button — used to anchor our icon next to it.
+  function findComposerLikeButton() {
+    const composer = findComposer();
+    if (!composer) return null;
+    const cr = composer.getBoundingClientRect();
+    const cands = [...document.querySelectorAll('[role="button"][aria-label]')].filter((el) => {
+      if (!isVisible(el)) return false;
+      if (!/\blike\b/i.test(el.getAttribute("aria-label") || "")) return false;
+      const r = el.getBoundingClientRect();
+      // Same row as the composer and to its right (the send-a-like control).
+      return Math.abs(r.top - cr.top) < 80 && r.left >= cr.left;
+    });
+    return (
+      cands.sort(
+        (a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right
+      )[0] || null
+    );
+  }
+
   function injectButton() {
     if (document.getElementById(BTN_ID)) return;
     // Messenger reply button only on the Messenger surface.
     if (!/\/messages(\/|$)/.test(location.pathname) && !/messenger\.com/.test(location.host))
       return;
-    if (!findComposer()) return;
+    const like = findComposerLikeButton();
+    if (!like) return; // wait until the composer toolbar is present
 
     const btn = document.createElement("button");
     btn.id = BTN_ID;
     btn.type = "button";
-    btn.textContent = "✨ Generate reply";
+    btn.textContent = "✨";
     btn.title = "Generate an AI reply based on this conversation";
     btn.addEventListener("click", () => onGenerate(btn));
-    document.body.appendChild(btn);
-  }
-
-  // "Reply All" CTA — only on the main /messages list view with a chat list.
-  function injectReplyAllButton() {
-    const existing = document.getElementById(REPLYALL_BTN_ID);
-    const onMessages =
-      /\/messages(\/|$)/.test(location.pathname) || /messenger\.com/.test(location.host);
-    if (!onMessages || !hasConvList()) {
-      if (existing) existing.remove();
-      return;
-    }
-    if (existing) return;
-
-    const btn = document.createElement("button");
-    btn.id = REPLYALL_BTN_ID;
-    btn.type = "button";
-    btn.textContent = "✨ Reply All (unread)";
-    btn.title = "Draft an AI reply into each unread conversation, pausing for you to send";
-    btn.addEventListener("click", () => onReplyAll(btn));
-    document.body.appendChild(btn);
+    like.insertAdjacentElement("beforebegin", btn);
   }
 
   function injectCommentsButton() {
@@ -512,8 +637,26 @@
     btn.id = COMMENTS_BTN_ID;
     btn.type = "button";
     btn.textContent = "✨ Reply to all comments";
-    btn.title = "Draft an AI reply under every visible comment, ready for you to send";
+    btn.title = "Draft an AI reply under every visible comment, ready to review and send";
     btn.addEventListener("click", () => onGenerateComments(btn));
+    document.body.appendChild(btn);
+  }
+
+  function injectLikeAllButton() {
+    const existing = document.getElementById(LIKE_ALL_BTN_ID);
+    const hasComments = findCommentArticles(commentsRoot()).length > 0;
+    if (!hasComments) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) return;
+
+    const btn = document.createElement("button");
+    btn.id = LIKE_ALL_BTN_ID;
+    btn.type = "button";
+    btn.textContent = "👍 Like all comments";
+    btn.title = "Like every visible comment that isn't already liked";
+    btn.addEventListener("click", () => onLikeAllComments(btn));
     document.body.appendChild(btn);
   }
 
@@ -544,15 +687,24 @@
 
   function tick() {
     injectButton();
-    injectReplyAllButton();
     injectCommentsButton();
+    injectLikeAllButton();
     injectPerCommentButtons();
     updateChatWindowButtons();
   }
 
   // Facebook is a SPA; re-check periodically as the DOM changes.
   tick();
-  const observer = new MutationObserver(() => tick());
+  let pending = false;
+  const observer = new MutationObserver(() => {
+    // FB mutates hundreds of times/sec; coalesce into one tick per frame.
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      tick();
+    });
+  });
   observer.observe(document.body, { childList: true, subtree: true });
   setInterval(tick, 2000);
 

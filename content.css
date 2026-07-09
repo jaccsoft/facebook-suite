@@ -1,6 +1,5 @@
-#mrg-generate-btn,
 #mrg-comments-btn,
-#mrg-replyall-btn,
+#mrg-like-all-btn,
 .mrg-window-btn {
   position: fixed;
   right: 24px;
@@ -22,95 +21,57 @@
   transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
 }
 
-/* When both buttons are present, stack the comments CTA above the messenger one. */
-#mrg-generate-btn ~ #mrg-comments-btn {
-  bottom: 140px;
-}
-
-/* Reply All sits above the single-reply button when both show in /messages. */
-#mrg-replyall-btn {
-  bottom: 140px;
-}
-
-#mrg-generate-btn:hover,
 #mrg-comments-btn:hover,
-#mrg-replyall-btn:hover,
+#mrg-like-all-btn:hover,
 .mrg-window-btn:hover {
   transform: translateY(-1px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
 }
 
-#mrg-generate-btn:active,
 #mrg-comments-btn:active,
-#mrg-replyall-btn:active,
+#mrg-like-all-btn:active,
 .mrg-window-btn:active {
   transform: translateY(0);
 }
 
-#mrg-generate-btn:disabled,
 #mrg-comments-btn:disabled,
-#mrg-replyall-btn:disabled,
+#mrg-like-all-btn:disabled,
 .mrg-window-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-/* Reply All progress panel — pauses on each draft so you can review/send. */
-#mrg-replyall-panel {
-  position: fixed;
-  left: 50%;
-  top: 24px;
-  transform: translateX(-50%);
-  z-index: 2147483647;
-  display: flex;
+/* Stack the like-all button above "Reply to all comments". */
+#mrg-like-all-btn {
+  bottom: 140px;
+}
+
+/* Generate reply: an icon-only button sitting inline next to the composer's
+   thumbs-up. Styled to match FB's round toolbar controls. */
+#mrg-generate-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 14px;
-  max-width: 560px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: #1c1e21;
-  color: #fff;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-}
-
-#mrg-replyall-status {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.mrg-replyall-actions {
-  display: flex;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.mrg-ra-btn {
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin: 0 2px;
+  padding: 0;
   border: none;
-  border-radius: 8px;
-  padding: 8px 14px;
-  font-size: 13px;
-  font-weight: 700;
-  font-family: inherit;
-  color: #fff;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
   cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.12s ease, opacity 0.12s ease;
 }
 
-.mrg-ra-next {
-  background: linear-gradient(135deg, #0084ff, #6f42c1);
+#mrg-generate-btn:hover {
+  background: rgba(0, 132, 255, 0.12);
 }
 
-.mrg-ra-stop {
-  background: #3a3b3c;
-}
-
-.mrg-ra-btn:hover {
-  filter: brightness(1.08);
-}
-
-.mrg-ra-btn:disabled {
-  opacity: 0.5;
+#mrg-generate-btn:disabled {
+  opacity: 0.6;
   cursor: default;
 }
 
@@ -145,7 +106,7 @@
 #mrg-toast {
   position: fixed;
   right: 24px;
-  bottom: 140px;
+  bottom: 190px;
   z-index: 2147483647;
   max-width: 320px;
   padding: 10px 14px;
