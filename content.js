@@ -429,15 +429,20 @@
   async function openReplyBox(article) {
     const btn = findReplyButton(article);
     if (!btn) return null;
+    // Scope the composer search to the comment's dialog (popup/theater view).
+    // Facebook keeps the background feed rendered behind the popup, so a
+    // whole-document search can match the background post's composer (it's
+    // earlier in DOM order) and drop the reply there instead of in the popup.
+    const scope = article.closest('[role="dialog"]') || document;
     const ar = article.getBoundingClientRect();
     const before = new Set(
-      document.querySelectorAll('div[role="textbox"][contenteditable="true"]')
+      scope.querySelectorAll('div[role="textbox"][contenteditable="true"]')
     );
     btn.click();
     for (let i = 0; i < 25; i++) {
       await sleep(120);
       const fresh = [
-        ...document.querySelectorAll('div[role="textbox"][contenteditable="true"]'),
+        ...scope.querySelectorAll('div[role="textbox"][contenteditable="true"]'),
       ].find((b) => {
         if (!isVisible(b)) return false;
         if (!before.has(b)) return true; // a brand-new composer appeared
