@@ -4,6 +4,7 @@
   const COMMENTS_BTN_ID = "mrg-comments-btn";
   const LIKE_ALL_BTN_ID = "mrg-like-all-btn";
   const CHECK_AI_BTN_ID = "mrg-check-ai-btn";
+  const AI_NAV_ID = "mrg-ai-nav";
   const MAX_MESSAGES = 20;
   const MAX_COMMENTS = 30;
   const SIDEBAR_WIDTH = 360; // approx width of the chat list column
@@ -365,19 +366,65 @@
     return false;
   }
 
-  // The scope to look inside: the open post dialog if present, else the page.
-  function commentsRoot() {
-    const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(isVisible);
-    const withComments = dialogs.find((d) =>
-      d.querySelector('div[role="article"][aria-label^="Comment"]')
+  function dialogHasComments(dialog) {
+    return !!dialog.querySelector(
+      'div[role="article"][aria-label^="Comment"], div[role="article"][aria-label^="Reply"]'
     );
-    return withComments || document;
+  }
+
+  function dialogDepth(el) {
+    let n = 0;
+    let p = el;
+    while (p) {
+      if (p.getAttribute && p.getAttribute("role") === "dialog") n++;
+      p = p.parentElement;
+    }
+    return n;
+  }
+
+  function dialogTitle(dialog) {
+    const heading = dialog.querySelector(
+      'h1, h2, [role="heading"], [aria-label="Comment thread"]'
+    );
+    return (
+      (dialog.getAttribute("aria-label") || "") +
+      " " +
+      (heading?.textContent || "")
+    ).trim();
+  }
+
+  // Scope for comment tools: prefer an open "Comment thread" overlay, else the
+  // deepest/topmost post dialog, else the whole page.
+  function commentsRoot() {
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')]
+      .filter(isVisible)
+      .filter(dialogHasComments);
+    if (!dialogs.length) return document;
+
+    const thread = dialogs.find((d) => /comment\s*thread/i.test(dialogTitle(d)));
+    if (thread) return thread;
+
+    // Nested reply/thread dialogs sit deeper (or later in DOM) than the post.
+    dialogs.sort((a, b) => {
+      const dd = dialogDepth(b) - dialogDepth(a);
+      if (dd) return dd;
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return 1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return -1;
+      return 0;
+    });
+    return dialogs[0];
   }
 
   function findCommentArticles(root) {
+    // Only count articles that belong to this root — not nested dialogs inside it
+    // (e.g. skip Comment-thread articles when scanning the outer post dialog).
     return [...root.querySelectorAll('div[role="article"]')].filter((a) => {
       const label = a.getAttribute("aria-label") || "";
-      return /^comment by/i.test(label) && isVisible(a);
+      if (!/^(comment|reply) by/i.test(label) || !isVisible(a)) return false;
+      const owner = a.closest('[role="dialog"]');
+      if (root !== document && owner && owner !== root) return false;
+      return true;
     });
   }
 
@@ -611,22 +658,146 @@
     );
   }
 
-  // Comments calling out AI-generated posts/images (EN + common ES/PT).
-  // Bare "ai" / "a.i." is intentional — that's the signal we want on image posts.
+  // Comments calling out AI-generated / fake posts/images (EN + common ES/PT).
+  // Bare "ai" / "fake" is intentional — that's the signal we want on image posts.
   const AI_CALLOUT_RE =
-    /\b(?:a\.?\s*i\.?|artificial\s+intelligence|inteligencia\s+artificial|ia)\b|\b(?:ai[\s-]?generat\w*|ai[\s-]?(?:made|created|drawn|written|edited)|(?:made|created|generated|drawn|written|edited)\s+(?:by|with|using)\s+(?:an?\s+)?(?:ai|a\.?\s*i\.?|ia)|this\s+is\s+(?:ai|a\.?\s*i\.?|ia)|(?:looks?|feels?|seems?|sounds?)\s+(?:like\s+)?(?:ai|a\.?\s*i\.?|ia)|ai\s+(?:image|art|photo|picture|pic|post|content|slop|video|fake)|chatgpt|gpt[\s-]?[345]|midjourney|dall[\s-]?e|dalle|stable\s*diffusion|deepfake|ai[\s-]?slop|parece\s+(?:ai|ia)|es\s+(?:ai|ia)|hecho\s+con\s+(?:ai|ia)|generado\s+por\s+(?:ai|ia))\b/i;
+    /\b(?:a\.?\s*i\.?|artificial\s+intelligence|inteligencia\s+artificial|ia|fake[ds]?|fakery|falso|falsa)\b|\b(?:ai[\s-]?generat\w*|ai[\s-]?(?:made|created|drawn|written|edited)|(?:made|created|generated|drawn|written|edited)\s+(?:by|with|using)\s+(?:an?\s+)?(?:ai|a\.?\s*i\.?|ia)|this\s+is\s+(?:ai|a\.?\s*i\.?|ia|fake)|(?:looks?|feels?|seems?|sounds?)\s+(?:like\s+)?(?:ai|a\.?\s*i\.?|ia|fake)|ai\s+(?:image|art|photo|picture|pic|post|content|slop|video|fake)|chatgpt|gpt[\s-]?[345]|midjourney|dall[\s-]?e|dalle|stable\s*diffusion|deepfake|ai[\s-]?slop|parece\s+(?:ai|ia|falso|falsa)|es\s+(?:ai|ia|falso|falsa)|hecho\s+con\s+(?:ai|ia)|generado\s+por\s+(?:ai|ia))\b/i;
+
+  let aiHits = []; // [{ article, author }]
+  let aiHitIndex = -1;
 
   function isAiCallout(text) {
     return !!text && AI_CALLOUT_RE.test(text);
   }
 
   function clearAiHighlights() {
-    for (const el of document.querySelectorAll(".mrg-ai-flag")) {
-      el.classList.remove("mrg-ai-flag");
+    for (const el of document.querySelectorAll(".mrg-ai-flag, .mrg-ai-flag-active")) {
+      el.classList.remove("mrg-ai-flag", "mrg-ai-flag-active");
     }
     for (const el of document.querySelectorAll(".mrg-ai-flag-badge")) {
       el.remove();
     }
+    aiHits = [];
+    aiHitIndex = -1;
+    hideAiNav();
+  }
+
+  function hideAiNav() {
+    const nav = document.getElementById(AI_NAV_ID);
+    if (nav) nav.remove();
+  }
+
+  function updateAiNav() {
+    const nav = document.getElementById(AI_NAV_ID);
+    if (!nav) return;
+    const label = nav.querySelector(".mrg-ai-nav-label");
+    if (label) {
+      label.textContent =
+        aiHits.length === 0 ? "0 / 0" : `${aiHitIndex + 1} / ${aiHits.length}`;
+    }
+    const prev = nav.querySelector(".mrg-ai-nav-prev");
+    const next = nav.querySelector(".mrg-ai-nav-next");
+    if (prev) prev.disabled = aiHits.length <= 1;
+    if (next) next.disabled = aiHits.length <= 1;
+  }
+
+  function ensureAiNav() {
+    let nav = document.getElementById(AI_NAV_ID);
+    if (nav) return nav;
+
+    nav = document.createElement("div");
+    nav.id = AI_NAV_ID;
+
+    const prev = document.createElement("button");
+    prev.type = "button";
+    prev.className = "mrg-ai-nav-prev";
+    prev.title = "Previous AI callout";
+    prev.textContent = "▲";
+    prev.addEventListener("click", () => jumpAiHit(-1));
+
+    const label = document.createElement("span");
+    label.className = "mrg-ai-nav-label";
+    label.textContent = "0 / 0";
+
+    const next = document.createElement("button");
+    next.type = "button";
+    next.className = "mrg-ai-nav-next";
+    next.title = "Next AI callout";
+    next.textContent = "▼";
+    next.addEventListener("click", () => jumpAiHit(1));
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "mrg-ai-nav-close";
+    close.title = "Clear highlights";
+    close.textContent = "✕";
+    close.addEventListener("click", () => clearAiHighlights());
+
+    nav.append(prev, label, next, close);
+    document.body.appendChild(nav);
+    return nav;
+  }
+
+  function pruneAiHits() {
+    aiHits = aiHits.filter((h) => h.article && h.article.isConnected);
+    if (aiHitIndex >= aiHits.length) aiHitIndex = aiHits.length - 1;
+  }
+
+  function jumpAiHit(delta) {
+    pruneAiHits();
+    if (!aiHits.length) {
+      hideAiNav();
+      return;
+    }
+    if (aiHitIndex < 0) aiHitIndex = 0;
+    else aiHitIndex = (aiHitIndex + delta + aiHits.length) % aiHits.length;
+    focusAiHit(aiHitIndex, true);
+  }
+
+  // FB comment / thread dialogs use their own overflow containers; plain
+  // scrollIntoView often scrolls the page behind the modal instead.
+  function scrollCommentIntoView(el) {
+    let scroller = null;
+    let p = el.parentElement;
+    while (p && p !== document.body) {
+      const style = getComputedStyle(p);
+      const oy = style.overflowY;
+      if (
+        (oy === "auto" || oy === "scroll" || oy === "overlay") &&
+        p.scrollHeight > p.clientHeight + 8
+      ) {
+        scroller = p;
+        break;
+      }
+      p = p.parentElement;
+    }
+
+    if (scroller) {
+      const er = el.getBoundingClientRect();
+      const sr = scroller.getBoundingClientRect();
+      const delta = er.top - sr.top - sr.height / 2 + er.height / 2;
+      scroller.scrollBy({ top: delta, behavior: "smooth" });
+      return;
+    }
+
+    try {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (_) {
+      el.scrollIntoView(true);
+    }
+  }
+
+  function focusAiHit(index, announce) {
+    pruneAiHits();
+    if (!aiHits.length || index < 0 || index >= aiHits.length) return;
+
+    for (const h of aiHits) h.article.classList.remove("mrg-ai-flag-active");
+    aiHitIndex = index;
+    const { article, author } = aiHits[index];
+    article.classList.add("mrg-ai-flag-active");
+    scrollCommentIntoView(article);
+    updateAiNav();
+    if (announce) toast(`${index + 1}/${aiHits.length}: ${author}`);
   }
 
   // Highlight comments that call out AI-generated content.
@@ -649,7 +820,7 @@
       if (!article.querySelector(".mrg-ai-flag-badge")) {
         const badge = document.createElement("span");
         badge.className = "mrg-ai-flag-badge";
-        badge.textContent = "AI callout";
+        badge.textContent = "AI/fake";
         article.prepend(badge);
       }
       hits.push({ article, author: author || "Unknown" });
@@ -660,17 +831,17 @@
       return;
     }
 
-    try {
-      hits[0].article.scrollIntoView({ behavior: "smooth", block: "center" });
-    } catch (_) {
-      hits[0].article.scrollIntoView(true);
-    }
+    aiHits = hits;
+    aiHitIndex = 0;
+    ensureAiNav();
+    updateAiNav();
+    focusAiHit(0);
 
     const names = [...new Set(hits.map((h) => h.author))];
     const preview = names.slice(0, 5).join(", ");
     const more = names.length > 5 ? ` +${names.length - 5} more` : "";
     toast(
-      `Found ${hits.length} AI callout${hits.length === 1 ? "" : "s"}: ${preview}${more}. Highlighted in orange.`
+      `Found ${hits.length} AI callout${hits.length === 1 ? "" : "s"}: ${preview}${more}. Use ▲/▼ to jump.`
     );
   }
 

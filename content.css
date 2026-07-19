@@ -115,7 +115,7 @@
 #mrg-toast {
   position: fixed;
   right: 24px;
-  bottom: 250px;
+  bottom: 300px;
   z-index: 2147483647;
   max-width: 320px;
   padding: 10px 14px;
@@ -140,12 +140,84 @@
   background: #b3261e;
 }
 
+/* Prev/next jumper for AI callout hits — sits above Check AI. */
+#mrg-ai-nav {
+  position: fixed;
+  right: 24px;
+  bottom: 240px;
+  z-index: 2147483647;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 20px;
+  background: #1c1e21;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+
+#mrg-ai-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  line-height: 1;
+}
+
+#mrg-ai-nav button:hover:not(:disabled) {
+  background: #e67e22;
+}
+
+#mrg-ai-nav button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+#mrg-ai-nav .mrg-ai-nav-label {
+  min-width: 52px;
+  padding: 0 4px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+#mrg-ai-nav .mrg-ai-nav-close {
+  margin-left: 2px;
+  background: transparent;
+  font-size: 14px;
+  opacity: 0.7;
+}
+
+#mrg-ai-nav .mrg-ai-nav-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12);
+}
+
 /* Flagged "this is AI" comments — high-contrast so they pop while scrolling. */
 .mrg-ai-flag {
   outline: 3px solid #e67e22 !important;
   outline-offset: 4px;
   border-radius: 8px;
   background: rgba(230, 126, 34, 0.12) !important;
+}
+
+.mrg-ai-flag-active {
+  outline: 3px solid #ff3b00 !important;
+  outline-offset: 4px;
+  background: rgba(255, 59, 0, 0.18) !important;
+  box-shadow: 0 0 0 6px rgba(255, 59, 0, 0.15);
 }
 
 .mrg-ai-flag-badge {
