@@ -8,6 +8,9 @@
   const SEARCH_PANEL_ID = "mrg-search-panel";
   const AI_NAV_ID = "mrg-ai-nav";
   const SEARCH_NAV_ID = "mrg-search-nav";
+  const TOOLBAR_ID = "mrg-toolbar";
+  const TOOLBAR_TOGGLE_ID = "mrg-toolbar-toggle";
+  const TOOLBAR_COLLAPSED_KEY = "mrg-toolbar-collapsed";
   const MAX_MESSAGES = 20;
   const MAX_COMMENTS = 30;
   const SIDEBAR_WIDTH = 360; // approx width of the chat list column
@@ -357,7 +360,15 @@
   // ---- Post comments: reply to every visible comment ---------------------
 
   const COMMENT_NOISE =
-    /^(Like|Reply|Hide|Share|Comment|Follow|Edited|Author|Top fan|See more|See less|See translation|See original.*|Translated.*|Most relevant|All comments|Newest|View more comments|\d+\s*(repl(y|ies)|like|likes)?)$/i;
+    /^(Like|Reply|Hide|Share|Comment|Follow|Edited|Author|Top fan|See more|See less|See translation|See original.*|Translated.*|Most relevant|All comments|Newest|View more comments|View post|See post|Hidden by Moderation Assist|Keywords in comments|Moderation Assist|Today|All time|All activity|All criteria|Search Commenter|\d+\s*(repl(y|ies)|like|likes)?)$/i;
+
+  // Feed + moderation UIs: "Comment by X", "Hidden comment by X", "Reply from X", etc.
+  const COMMENT_ARTICLE_LABEL_RE =
+    /^(?:(?:hidden|deleted|removed|pending|reported|filtered)\s+)?(?:comment|reply)\s+(?:by|from)\s+/i;
+  const COMMENT_ARTICLE_LABEL_STRIP_RE =
+    /^(?:(?:hidden|deleted|removed|pending|reported|filtered)\s+)?(?:comment|reply)\s+(?:by|from)\s+/i;
+  const MOD_EVENT_NOISE =
+    /^(hidden by moderation assist|restored a comment(?:\s+that was hidden(?:\s+by moderation assist)?)?|keywords in comments|no profile picture|new profile|view post|see post|go to post|view comment|moderation assist|today|admins?)$/i;
 
   // True if `el` lives inside a nested article (a reply) within `topArticle`.
   function insideNestedArticle(el, topArticle) {
@@ -369,10 +380,96 @@
     return false;
   }
 
-  function dialogHasComments(dialog) {
-    return !!dialog.querySelector(
-      'div[role="article"][aria-label^="Comment"], div[role="article"][aria-label^="Reply"]'
+  function isProfessionalDashboard() {
+    return /\/professional_dashboard(?:\/|$)/i.test(location.pathname);
+  }
+
+  function isModerationActivityLogPage() {
+    return /\/professional_dashboard\/moderation_activity_log/i.test(location.pathname);
+  }
+
+  function isCommentArticleLabel(label) {
+    return COMMENT_ARTICLE_LABEL_RE.test(label || "");
+  }
+
+  // Professional dashboard / moderation log sometimes omits the usual label —
+  // treat articles that expose comment chrome (Reply) as comments.
+  function articleHasCommentChrome(article) {
+    return [...article.querySelectorAll('div[role="button"], span[role="button"]')].some(
+      (el) => {
+        if (!isVisible(el) || insideNestedArticle(el, article)) return false;
+        const t = (el.textContent || "").trim();
+        return /^(reply|responder|répondre)$/i.test(t);
+      }
     );
+  }
+
+  function isCommentArticle(article) {
+    const label = article.getAttribute("aria-label") || "";
+    if (isCommentArticleLabel(label)) return true;
+    if (isProfessionalDashboard() && articleHasCommentChrome(article)) return true;
+    return false;
+  }
+
+  function isViewPostControl(el) {
+    const t = (el.textContent || "").trim().replace(/\s+/g, " ");
+    return /^(view post|see post|go to post|view comment)$/i.test(t);
+  }
+
+  function findViewPostControls(root) {
+    return [
+      ...root.querySelectorAll(
+        'a[role="link"], a, div[role="button"], span[role="button"], span[role="link"]'
+      ),
+    ].filter((el) => isVisible(el) && isViewPostControl(el));
+  }
+
+  function countViewPostControls(root) {
+    return findViewPostControls(root).length;
+  }
+
+  // Each moderation-event card ends with a "View post" control. Climb to the
+  // largest ancestor that still owns only that one control (= one event row).
+  function rowForViewPostControl(ctrl) {
+    let el = ctrl;
+    let best = ctrl;
+    while (el.parentElement && el.parentElement !== document.documentElement) {
+      const parent = el.parentElement;
+      if (parent.getAttribute && parent.getAttribute("role") === "main") break;
+      if (countViewPostControls(parent) > 1) break;
+      const textLen = (parent.innerText || "").length;
+      if (textLen > 2500) break;
+      best = parent;
+      el = parent;
+    }
+    return best;
+  }
+
+  function isModerationEventRow(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.dataset && el.dataset.mrgModEvent === "1") return true;
+    if (!isModerationActivityLogPage()) return false;
+    return countViewPostControls(el) === 1;
+  }
+
+  // Moderation Assist activity log rows (not feed comment articles).
+  function findModerationEventRows(root) {
+    if (!isModerationActivityLogPage()) return [];
+    const rows = [];
+    const seen = new Set();
+    for (const ctrl of findViewPostControls(root)) {
+      const row = rowForViewPostControl(ctrl);
+      if (!row || seen.has(row) || !isVisible(row)) continue;
+      seen.add(row);
+      row.dataset.mrgModEvent = "1";
+      rows.push(row);
+    }
+    // Prefer leaf rows if one candidate contains another.
+    return rows.filter((r) => !rows.some((o) => o !== r && o.contains(r)));
+  }
+
+  function dialogHasComments(dialog) {
+    return [...dialog.querySelectorAll('div[role="article"]')].some(isCommentArticle);
   }
 
   function dialogDepth(el) {
@@ -422,27 +519,77 @@
   function findCommentArticles(root) {
     // Only count articles that belong to this root — not nested dialogs inside it
     // (e.g. skip Comment-thread articles when scanning the outer post dialog).
-    return [...root.querySelectorAll('div[role="article"]')].filter((a) => {
-      const label = a.getAttribute("aria-label") || "";
-      if (!/^(comment|reply) by/i.test(label) || !isVisible(a)) return false;
+    const articles = [...root.querySelectorAll('div[role="article"]')].filter((a) => {
+      if (!isVisible(a) || !isCommentArticle(a)) return false;
       const owner = a.closest('[role="dialog"]');
       if (root !== document && owner && owner !== root) return false;
       return true;
     });
+
+    // Activity log: moderated comments are event cards with "View post", not articles.
+    if (isModerationActivityLogPage()) {
+      for (const row of findModerationEventRows(root)) {
+        if (!articles.includes(row)) articles.push(row);
+      }
+    }
+    return articles;
+  }
+
+  function getModEventAuthor(row) {
+    const links = [...row.querySelectorAll('a[href], a[role="link"]')].filter((a) => {
+      if (!isVisible(a) || isViewPostControl(a)) return false;
+      const t = (a.textContent || "").trim().replace(/\s+/g, " ");
+      if (!t || t.length > 80) return false;
+      if (MOD_EVENT_NOISE.test(t) || COMMENT_NOISE.test(t)) return false;
+      if (/^\d+\s*(h|m|s|d|w|hr|hrs|min|mins|y)?$/i.test(t)) return false;
+      return true;
+    });
+    return (links[0]?.textContent || "").trim().replace(/\s+/g, " ");
   }
 
   function getAuthor(article) {
+    if (isModerationEventRow(article)) return getModEventAuthor(article);
+
     const label = article.getAttribute("aria-label") || "";
     const author = label
-      .replace(/^comment by\s+/i, "")
+      .replace(COMMENT_ARTICLE_LABEL_STRIP_RE, "")
       .replace(/\s+\d+\s*(seconds?|sec|minutes?|min|hours?|hrs?|h|m|s|days?|d|weeks?|w|months?|years?|y)\b.*$/i, "")
       .trim();
-    if (author) return author;
+    if (author && !isCommentArticleLabel(author)) return author;
     const link = article.querySelector('a[role="link"] span, a[role="link"]');
     return (link?.textContent || "").trim();
   }
 
+  function getModEventCommentText(row, author) {
+    let els = [...row.querySelectorAll('div[dir="auto"], span[dir="auto"]')].filter(
+      (el) => !insideNestedArticle(el, row)
+    );
+    els = els.filter((el) => !els.some((o) => o !== el && o.contains(el)));
+    let texts = els
+      .map((el) => (el.innerText || "").trim().replace(/\s+/g, " "))
+      .filter(Boolean)
+      .filter((t) => t !== author)
+      .filter((t) => !COMMENT_NOISE.test(t))
+      .filter((t) => !MOD_EVENT_NOISE.test(t))
+      .filter((t) => !/^\d+\s*(h|m|s|d|w|hr|hrs|min|mins|y)?$/i.test(t));
+
+    if (!texts.length) {
+      texts = (row.innerText || "")
+        .split(/\n+/)
+        .map((l) => l.trim().replace(/\s+/g, " "))
+        .filter(Boolean)
+        .filter((t) => t !== author)
+        .filter((t) => !COMMENT_NOISE.test(t))
+        .filter((t) => !MOD_EVENT_NOISE.test(t))
+        .filter((t) => !/^\d+\s*(h|m|s|d|w|hr|hrs|min|mins|y)?$/i.test(t))
+        .filter((t) => t.length > 2);
+    }
+    return [...new Set(texts)].join(" ").trim();
+  }
+
   function getCommentText(article, author) {
+    if (isModerationEventRow(article)) return getModEventCommentText(article, author);
+
     let els = [...article.querySelectorAll('div[dir="auto"]')].filter(
       (el) => !insideNestedArticle(el, article)
     );
@@ -688,6 +835,122 @@
   let searchHits = []; // [{ article, author, sig }]
   let searchHitIndex = -1;
   let lastSearchQuery = "";
+  let searchRunning = false;
+  let searchAbort = false;
+  let aiCheckRunning = false;
+  let aiCheckAbort = false;
+
+  function requestSearchAbort() {
+    if (!searchRunning) return;
+    searchAbort = true;
+  }
+
+  function requestAiCheckAbort() {
+    if (!aiCheckRunning) return;
+    aiCheckAbort = true;
+  }
+
+  function setSearchUiRunning(running) {
+    if (running) setToolbarCollapsed(false);
+    const btn = document.getElementById(SEARCH_BTN_ID);
+    const goBtn = document.querySelector(`#${SEARCH_PANEL_ID} .mrg-search-go`);
+    if (btn) {
+      btn.disabled = false;
+      if (running) {
+        btn.textContent = "⏹ Stop search";
+        btn.title = "Stop loading comments";
+      } else {
+        btn.textContent = "🔎 Search comments";
+        btn.title = "Load all comments and search for a word or phrase";
+      }
+    }
+    if (goBtn) {
+      goBtn.disabled = false;
+      goBtn.classList.toggle("mrg-search-stop", running);
+      goBtn.textContent = running ? "Stop" : "Search";
+    }
+  }
+
+  function setAiCheckUiRunning(running) {
+    if (running) setToolbarCollapsed(false);
+    const btn = document.getElementById(CHECK_AI_BTN_ID);
+    if (!btn) return;
+    btn.disabled = false;
+    btn.classList.toggle("mrg-ai-check-stop", running);
+    if (running) {
+      btn.textContent = "⏹ Stop AI check";
+      btn.title = "Stop loading comments";
+    } else {
+      btn.textContent = "🔍 Check AI comments";
+      btn.title =
+        "Load all comments, then highlight ones that say the post/images look AI-generated or fake";
+    }
+  }
+
+  function isToolbarCollapsed() {
+    const toolbar = document.getElementById(TOOLBAR_ID);
+    return !!(toolbar && toolbar.classList.contains("mrg-toolbar-collapsed"));
+  }
+
+  function updateToolbarToggle(toggle, collapsed) {
+    if (!toggle) return;
+    toggle.textContent = collapsed ? "✦" : "›";
+    toggle.title = collapsed ? "Show tools" : "Hide tools";
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    toggle.setAttribute("aria-label", collapsed ? "Show tools" : "Hide tools");
+  }
+
+  function setToolbarCollapsed(collapsed) {
+    const toolbar = document.getElementById(TOOLBAR_ID);
+    if (!toolbar) return;
+    toolbar.classList.toggle("mrg-toolbar-collapsed", collapsed);
+    try {
+      localStorage.setItem(TOOLBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+    } catch (_) {}
+    updateToolbarToggle(document.getElementById(TOOLBAR_TOGGLE_ID), collapsed);
+    if (collapsed) hideSearchPanel();
+  }
+
+  function ensureToolbar() {
+    let toolbar = document.getElementById(TOOLBAR_ID);
+    if (toolbar) return toolbar;
+
+    toolbar = document.createElement("div");
+    toolbar.id = TOOLBAR_ID;
+
+    let collapsed = false;
+    try {
+      collapsed = localStorage.getItem(TOOLBAR_COLLAPSED_KEY) === "1";
+    } catch (_) {}
+    if (collapsed) toolbar.classList.add("mrg-toolbar-collapsed");
+
+    const actions = document.createElement("div");
+    actions.className = "mrg-toolbar-actions";
+
+    const toggle = document.createElement("button");
+    toggle.id = TOOLBAR_TOGGLE_ID;
+    toggle.type = "button";
+    updateToolbarToggle(toggle, collapsed);
+    toggle.addEventListener("click", () => {
+      setToolbarCollapsed(!isToolbarCollapsed());
+    });
+
+    toolbar.append(actions, toggle);
+    document.body.appendChild(toolbar);
+    return toolbar;
+  }
+
+  function toolbarActionsEl() {
+    return ensureToolbar().querySelector(".mrg-toolbar-actions");
+  }
+
+  function removeToolbar() {
+    const toolbar = document.getElementById(TOOLBAR_ID);
+    if (toolbar) toolbar.remove();
+    hideSearchPanel();
+    clearAiHighlights();
+    clearSearchHighlights();
+  }
 
   function clearSearchHighlights() {
     for (const el of document.querySelectorAll(".mrg-search-flag, .mrg-search-flag-active")) {
@@ -859,24 +1122,30 @@
   }
 
   // Scroll + click "view more" until FB stops loading new comments/replies.
-  async function loadAllComments(root, onProgress) {
+  // Optional shouldAbort() is checked each round / between sleeps.
+  async function loadAllComments(root, onProgress, shouldAbort) {
+    const aborted = () => !!(shouldAbort && shouldAbort());
     const scroller = findCommentsScroller(root);
     let stableRounds = 0;
     const MAX_ROUNDS = 120;
     const STABLE_NEEDED = 4;
 
     for (let round = 0; round < MAX_ROUNDS; round++) {
+      if (aborted()) break;
+
       const before = findCommentArticles(root).length;
       if (onProgress) onProgress(before, round);
 
       let clicked = 0;
       for (const btn of findLoadMoreControls(root)) {
+        if (aborted()) break;
         try {
           btn.click();
           clicked++;
           await sleep(280);
         } catch (_) {}
       }
+      if (aborted()) break;
 
       if (scroller) {
         scroller.scrollTop = scroller.scrollHeight;
@@ -886,6 +1155,7 @@
       }
 
       await sleep(550);
+      if (aborted()) break;
 
       const after = findCommentArticles(root).length;
       if (after > before) {
@@ -896,6 +1166,8 @@
       // No growth yet — wait a beat (lazy load / reply expand can lag).
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
       await sleep(clicked > 0 ? 900 : 700);
+      if (aborted()) break;
+
       const again = findCommentArticles(root).length;
       if (again > before) {
         stableRounds = 0;
@@ -905,7 +1177,7 @@
       }
     }
 
-    if (scroller) scroller.scrollTop = 0;
+    if (scroller && !aborted()) scroller.scrollTop = 0;
   }
 
   function flagAiCalloutArticle(article, author, hits, hitSigs) {
@@ -931,6 +1203,11 @@
 
   // Load every lazy comment, then highlight AI/fake callouts.
   async function onCheckAiComments(btn) {
+    if (aiCheckRunning) {
+      requestAiCheckAbort();
+      return;
+    }
+
     const root = commentsRoot();
     if (!findCommentArticles(root).length) {
       toast("No comments found. Open a post's comments first.", true);
@@ -940,11 +1217,9 @@
     clearSearchHighlights();
     clearAiHighlights();
 
-    const original = btn?.textContent || "🔍 Check AI comments";
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "Loading comments…";
-    }
+    aiCheckRunning = true;
+    aiCheckAbort = false;
+    setAiCheckUiRunning(true);
 
     const hits = [];
     const hitSigs = new Set();
@@ -958,17 +1233,22 @@
       }
     };
 
+    let wasAborted = false;
     try {
-      await loadAllComments(root, (count) => {
-        if (btn) btn.textContent = `Loading… (${count})`;
-        scanVisible(); // catch hits before FB virtualizes them away
-      });
+      await loadAllComments(
+        root,
+        (count) => {
+          if (btn) btn.textContent = `⏹ Stop (${count})`;
+          scanVisible(); // catch hits before FB virtualizes them away
+        },
+        () => aiCheckAbort
+      );
+      wasAborted = aiCheckAbort;
       scanVisible();
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = original;
-      }
+      aiCheckRunning = false;
+      aiCheckAbort = false;
+      setAiCheckUiRunning(false);
     }
 
     // Refresh live node refs after scroll-to-top (FB may remount rows).
@@ -997,10 +1277,11 @@
 
     const totalComments = findCommentArticles(root).length;
     const navHits = hits.filter((h) => h.article && h.article.isConnected);
+    const stopped = wasAborted ? "Stopped — " : "";
 
     if (!hits.length) {
       toast(
-        `No AI/fake callouts in ${totalComments} comment${totalComments === 1 ? "" : "s"}.`
+        `${stopped}No AI/fake callouts in ${totalComments} comment${totalComments === 1 ? "" : "s"}.`
       );
       return;
     }
@@ -1015,7 +1296,7 @@
     const preview = names.slice(0, 5).join(", ");
     const more = names.length > 5 ? ` +${names.length - 5} more` : "";
     toast(
-      `Found ${hits.length} AI/fake callout${hits.length === 1 ? "" : "s"} (loaded ${totalComments} comments): ${preview}${more}. Use ▲/▼ to jump.`
+      `${stopped}Found ${hits.length} AI/fake callout${hits.length === 1 ? "" : "s"} (loaded ${totalComments} comments): ${preview}${more}. Use ▲/▼ to jump.`
     );
   }
 
@@ -1158,6 +1439,10 @@
     close.addEventListener("click", () => hideSearchPanel());
 
     const run = () => {
+      if (searchRunning) {
+        requestSearchAbort();
+        return;
+      }
       const q = (input.value || "").trim();
       if (!q) {
         toast("Enter a word or phrase to search.", true);
@@ -1174,7 +1459,8 @@
         e.preventDefault();
         run();
       } else if (e.key === "Escape") {
-        hideSearchPanel();
+        if (searchRunning) requestSearchAbort();
+        else hideSearchPanel();
       }
     });
 
@@ -1188,6 +1474,7 @@
       toast("No comments found. Open a post's comments first.", true);
       return;
     }
+    setToolbarCollapsed(false);
     const panel = ensureSearchPanel();
     const input = panel.querySelector(".mrg-search-input");
     if (input) {
@@ -1199,6 +1486,11 @@
 
   // Load every lazy comment, then highlight matches for a word/phrase.
   async function onSearchComments(btn, query) {
+    if (searchRunning) {
+      requestSearchAbort();
+      return;
+    }
+
     const q = (query || "").trim();
     if (!q) {
       toast("Enter a word or phrase to search.", true);
@@ -1215,13 +1507,9 @@
     clearAiHighlights();
     clearSearchHighlights();
 
-    const original = btn?.textContent || "🔎 Search comments";
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "Loading comments…";
-    }
-    const goBtn = document.querySelector(`#${SEARCH_PANEL_ID} .mrg-search-go`);
-    if (goBtn) goBtn.disabled = true;
+    searchRunning = true;
+    searchAbort = false;
+    setSearchUiRunning(true);
 
     const hits = [];
     const hitSigs = new Set();
@@ -1235,18 +1523,22 @@
       }
     };
 
+    let wasAborted = false;
     try {
-      await loadAllComments(root, (count) => {
-        if (btn) btn.textContent = `Loading… (${count})`;
-        scanVisible();
-      });
+      await loadAllComments(
+        root,
+        (count) => {
+          if (btn) btn.textContent = `⏹ Stop (${count})`;
+          scanVisible();
+        },
+        () => searchAbort
+      );
+      wasAborted = searchAbort;
       scanVisible();
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = original;
-      }
-      if (goBtn) goBtn.disabled = false;
+      searchRunning = false;
+      searchAbort = false;
+      setSearchUiRunning(false);
     }
 
     const bySig = new Map(hits.map((h) => [h.sig, h]));
@@ -1274,9 +1566,12 @@
 
     const totalComments = findCommentArticles(root).length;
     const navHits = hits.filter((h) => h.article && h.article.isConnected);
+    const stopped = wasAborted ? "Stopped — " : "";
 
     if (!hits.length) {
-      toast(`No matches for “${q}” in ${totalComments} comment${totalComments === 1 ? "" : "s"}.`);
+      toast(
+        `${stopped}No matches for “${q}” in ${totalComments} comment${totalComments === 1 ? "" : "s"}.`
+      );
       return;
     }
 
@@ -1290,7 +1585,7 @@
     const preview = names.slice(0, 5).join(", ");
     const more = names.length > 5 ? ` +${names.length - 5} more` : "";
     toast(
-      `Found ${hits.length} match${hits.length === 1 ? "" : "es"} for “${q}” (loaded ${totalComments} comments): ${preview}${more}. Use ▲/▼ to jump.`
+      `${stopped}Found ${hits.length} match${hits.length === 1 ? "" : "es"} for “${q}” (loaded ${totalComments} comments): ${preview}${more}. Use ▲/▼ to jump.`
     );
   }
 
@@ -1397,88 +1692,79 @@
     like.insertAdjacentElement("beforebegin", btn);
   }
 
-  function injectCommentsButton() {
-    const existing = document.getElementById(COMMENTS_BTN_ID);
+  function injectCommentToolbar() {
     const hasComments = findCommentArticles(commentsRoot()).length > 0;
     if (!hasComments) {
-      if (existing) existing.remove();
+      removeToolbar();
       return;
     }
-    if (existing) return;
 
-    const btn = document.createElement("button");
-    btn.id = COMMENTS_BTN_ID;
-    btn.type = "button";
-    btn.textContent = "✨ Reply to all comments";
-    btn.title = "Draft an AI reply under every visible comment, ready to review and send";
-    btn.addEventListener("click", () => onGenerateComments(btn));
-    document.body.appendChild(btn);
-  }
+    const actions = toolbarActionsEl();
+    const modLog = isModerationActivityLogPage();
 
-  function injectLikeAllButton() {
-    const existing = document.getElementById(LIKE_ALL_BTN_ID);
-    const hasComments = findCommentArticles(commentsRoot()).length > 0;
-    if (!hasComments) {
-      if (existing) existing.remove();
-      return;
-    }
-    if (existing) return;
-
-    const btn = document.createElement("button");
-    btn.id = LIKE_ALL_BTN_ID;
-    btn.type = "button";
-    btn.textContent = "👍 Like all comments";
-    btn.title = "Like every visible comment that isn't already liked";
-    btn.addEventListener("click", () => onLikeAllComments(btn));
-    document.body.appendChild(btn);
-  }
-
-  function injectCheckAiButton() {
-    const existing = document.getElementById(CHECK_AI_BTN_ID);
-    const hasComments = findCommentArticles(commentsRoot()).length > 0;
-    if (!hasComments) {
-      if (existing) {
-        existing.remove();
-        clearAiHighlights();
+    // Log rows have no Reply/Like chrome — only Search + Check AI apply.
+    if (modLog) {
+      document.getElementById(COMMENTS_BTN_ID)?.remove();
+      document.getElementById(LIKE_ALL_BTN_ID)?.remove();
+    } else {
+      if (!document.getElementById(COMMENTS_BTN_ID)) {
+        const btn = document.createElement("button");
+        btn.id = COMMENTS_BTN_ID;
+        btn.type = "button";
+        btn.textContent = "✨ Reply to all comments";
+        btn.title = "Draft an AI reply under every visible comment, ready to review and send";
+        btn.addEventListener("click", () => onGenerateComments(btn));
+        actions.appendChild(btn);
       }
-      return;
-    }
-    if (existing) return;
 
-    const btn = document.createElement("button");
-    btn.id = CHECK_AI_BTN_ID;
-    btn.type = "button";
-    btn.textContent = "🔍 Check AI comments";
-    btn.title =
-      "Load all comments, then highlight ones that say the post/images look AI-generated or fake";
-    btn.addEventListener("click", () => onCheckAiComments(btn));
-    document.body.appendChild(btn);
-  }
-
-  function injectSearchButton() {
-    const existing = document.getElementById(SEARCH_BTN_ID);
-    const hasComments = findCommentArticles(commentsRoot()).length > 0;
-    if (!hasComments) {
-      if (existing) {
-        existing.remove();
-        hideSearchPanel();
-        clearSearchHighlights();
+      if (!document.getElementById(LIKE_ALL_BTN_ID)) {
+        const btn = document.createElement("button");
+        btn.id = LIKE_ALL_BTN_ID;
+        btn.type = "button";
+        btn.textContent = "👍 Like all comments";
+        btn.title = "Like every visible comment that isn't already liked";
+        btn.addEventListener("click", () => onLikeAllComments(btn));
+        actions.appendChild(btn);
       }
-      return;
     }
-    if (existing) return;
 
-    const btn = document.createElement("button");
-    btn.id = SEARCH_BTN_ID;
-    btn.type = "button";
-    btn.textContent = "🔎 Search comments";
-    btn.title = "Load all comments and search for a word or phrase";
-    btn.addEventListener("click", () => openSearchPanel());
-    document.body.appendChild(btn);
+    if (!document.getElementById(CHECK_AI_BTN_ID)) {
+      const btn = document.createElement("button");
+      btn.id = CHECK_AI_BTN_ID;
+      btn.type = "button";
+      btn.textContent = "🔍 Check AI comments";
+      btn.title =
+        "Load all comments, then highlight ones that say the post/images look AI-generated or fake";
+      btn.addEventListener("click", () => {
+        if (aiCheckRunning) {
+          requestAiCheckAbort();
+          return;
+        }
+        onCheckAiComments(btn);
+      });
+      actions.appendChild(btn);
+    }
+
+    if (!document.getElementById(SEARCH_BTN_ID)) {
+      const btn = document.createElement("button");
+      btn.id = SEARCH_BTN_ID;
+      btn.type = "button";
+      btn.textContent = "🔎 Search comments";
+      btn.title = "Load all comments and search for a word or phrase";
+      btn.addEventListener("click", () => {
+        if (searchRunning) {
+          requestSearchAbort();
+          return;
+        }
+        openSearchPanel();
+      });
+      actions.appendChild(btn);
+    }
   }
 
   // Add a small "✨ AI reply" control next to each comment's native Reply link.
   function injectPerCommentButtons() {
+    if (isModerationActivityLogPage()) return;
     for (const article of findCommentArticles(commentsRoot())) {
       if (article.querySelector(".mrg-comment-reply-btn")) continue;
       const replyBtn = findReplyButton(article);
@@ -1504,10 +1790,7 @@
 
   function tick() {
     injectButton();
-    injectCommentsButton();
-    injectLikeAllButton();
-    injectCheckAiButton();
-    injectSearchButton();
+    injectCommentToolbar();
     injectPerCommentButtons();
     updateChatWindowButtons();
   }
