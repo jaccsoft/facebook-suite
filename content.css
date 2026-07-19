@@ -1,5 +1,6 @@
 #mrg-comments-btn,
 #mrg-like-all-btn,
+#mrg-check-ai-btn,
 .mrg-window-btn {
   position: fixed;
   right: 24px;
@@ -23,6 +24,7 @@
 
 #mrg-comments-btn:hover,
 #mrg-like-all-btn:hover,
+#mrg-check-ai-btn:hover,
 .mrg-window-btn:hover {
   transform: translateY(-1px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
@@ -30,20 +32,27 @@
 
 #mrg-comments-btn:active,
 #mrg-like-all-btn:active,
+#mrg-check-ai-btn:active,
 .mrg-window-btn:active {
   transform: translateY(0);
 }
 
 #mrg-comments-btn:disabled,
 #mrg-like-all-btn:disabled,
+#mrg-check-ai-btn:disabled,
 .mrg-window-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-/* Stack the like-all button above "Reply to all comments". */
+/* Stack: Reply (90) → Like all (140) → Check AI (190). */
 #mrg-like-all-btn {
   bottom: 140px;
+}
+
+#mrg-check-ai-btn {
+  bottom: 190px;
+  background: linear-gradient(135deg, #e67e22, #c0392b);
 }
 
 /* Generate reply: an icon-only button sitting inline next to the composer's
@@ -106,7 +115,7 @@
 #mrg-toast {
   position: fixed;
   right: 24px;
-  bottom: 190px;
+  bottom: 250px;
   z-index: 2147483647;
   max-width: 320px;
   padding: 10px 14px;
@@ -129,4 +138,26 @@
 
 #mrg-toast.mrg-toast-error {
   background: #b3261e;
+}
+
+/* Flagged "this is AI" comments — high-contrast so they pop while scrolling. */
+.mrg-ai-flag {
+  outline: 3px solid #e67e22 !important;
+  outline-offset: 4px;
+  border-radius: 8px;
+  background: rgba(230, 126, 34, 0.12) !important;
+}
+
+.mrg-ai-flag-badge {
+  display: inline-block;
+  margin: 4px 0 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e67e22;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
 }

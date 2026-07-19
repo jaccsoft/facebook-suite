@@ -3,6 +3,7 @@
   const BTN_ID = "mrg-generate-btn";
   const COMMENTS_BTN_ID = "mrg-comments-btn";
   const LIKE_ALL_BTN_ID = "mrg-like-all-btn";
+  const CHECK_AI_BTN_ID = "mrg-check-ai-btn";
   const MAX_MESSAGES = 20;
   const MAX_COMMENTS = 30;
   const SIDEBAR_WIDTH = 360; // approx width of the chat list column
@@ -423,41 +424,82 @@
   function findReactionToggle(article) {
     return [...article.querySelectorAll('div[role="button"], span[role="button"]')].find(
       (el) => {
+        if (!isVisible(el) || insideNestedArticle(el, article)) return false;
         const t = el.textContent.trim().toLowerCase();
-        return (
-          REACTION_WORDS.some((w) => w.toLowerCase() === t) &&
-          isVisible(el) &&
-          !insideNestedArticle(el, article)
-        );
+        if (REACTION_WORDS.some((w) => w.toLowerCase() === t)) return true;
+        // Liked buttons sometimes keep an icon and only expose state via aria-label
+        // ("Remove Like", "Unlike", "Love", …).
+        const al = (el.getAttribute("aria-label") || "").toLowerCase().trim();
+        if (!al) return false;
+        if (/^(unlike|remove like)$/i.test(al)) return true;
+        return REACTION_WORDS.some((w) => {
+          const lw = w.toLowerCase();
+          return al === lw || al === `remove ${lw}`;
+        });
       }
     );
   }
 
   // Gray text = un-reacted; FB colors the toggle (blue/red/…) once reacted.
   // Detect "colored" by checking the RGB channels aren't near-equal.
+  // Accepts rgb()/rgba() and #hex (FB puts the blue on a child span/SVG).
+  function parseRgb(color) {
+    if (!color || color === "none" || color === "transparent") return null;
+    const rgb = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    const hex = color.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (!hex) return null;
+    let h = hex[1];
+    if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+
   function isColored(color) {
-    const m = (color || "").match(/\d+/g);
-    if (!m || m.length < 3) return false;
-    const [r, g, b] = m.map(Number);
+    const rgb = parseRgb(color);
+    if (!rgb) return false;
+    const [r, g, b] = rgb;
     return Math.max(r, g, b) - Math.min(r, g, b) > 12;
   }
 
+  function nodeLooksColored(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const cs = getComputedStyle(el);
+    if (isColored(cs.color) || isColored(cs.fill) || isColored(cs.stroke)) return true;
+    const fill = el.getAttribute && el.getAttribute("fill");
+    return !!(fill && fill !== "currentColor" && isColored(fill));
+  }
+
   // True if this comment already has ANY reaction (Like/Love/Haha/…), so that
-  // clicking would change or remove it. Combines three independent signals
+  // clicking would change or remove it. Combines several independent signals
   // because FB's markup varies across builds and themes.
   function isAlreadyReacted(toggle, article) {
     if (!toggle) return false;
     const label = toggle.textContent.trim();
-    if (label && !/^like$/i.test(label)) return true; // reacted with a non-Like emoji
-    // Walk up only within this comment so the post's own (aria-pressed)
-    // like button can't false-positive us into skipping.
+    // Reacted with a non-Like emoji — text becomes "Love" / "Haha" / …
+    if (label && !/^like$/i.test(label)) return true;
+
+    // Walk up only within this comment so the post's own like control can't
+    // false-positive us into skipping.
     let p = toggle;
     while (p && p !== article) {
-      const ap = p.getAttribute && p.getAttribute("aria-pressed");
-      if (ap === "true") return true;
+      if (p.getAttribute && p.getAttribute("aria-pressed") === "true") return true;
+      const al = ((p.getAttribute && p.getAttribute("aria-label")) || "").toLowerCase();
+      // Liked state: "Remove Like", "Unlike", "Remove Love", …
+      if (/\b(remove|unlike|undo)\b/.test(al)) return true;
+      if (
+        REACTION_WORDS.some(
+          (w) => w.toLowerCase() !== "like" && new RegExp(`\\b${w}\\b`, "i").test(al)
+        )
+      ) {
+        return true;
+      }
       p = p.parentElement;
     }
-    return isColored(getComputedStyle(toggle).color); // liked-blue with "Like" text
+
+    // FB usually keeps the label as "Like" and only blues a child span/SVG —
+    // checking the toggle alone misses that and would click → unlike.
+    if (nodeLooksColored(toggle)) return true;
+    return [...toggle.querySelectorAll("span, svg, path, i")].some(nodeLooksColored);
   }
 
   // Click the comment's "Reply" link and return the reply composer that appears.
@@ -569,6 +611,69 @@
     );
   }
 
+  // Comments calling out AI-generated posts/images (EN + common ES/PT).
+  // Bare "ai" / "a.i." is intentional — that's the signal we want on image posts.
+  const AI_CALLOUT_RE =
+    /\b(?:a\.?\s*i\.?|artificial\s+intelligence|inteligencia\s+artificial|ia)\b|\b(?:ai[\s-]?generat\w*|ai[\s-]?(?:made|created|drawn|written|edited)|(?:made|created|generated|drawn|written|edited)\s+(?:by|with|using)\s+(?:an?\s+)?(?:ai|a\.?\s*i\.?|ia)|this\s+is\s+(?:ai|a\.?\s*i\.?|ia)|(?:looks?|feels?|seems?|sounds?)\s+(?:like\s+)?(?:ai|a\.?\s*i\.?|ia)|ai\s+(?:image|art|photo|picture|pic|post|content|slop|video|fake)|chatgpt|gpt[\s-]?[345]|midjourney|dall[\s-]?e|dalle|stable\s*diffusion|deepfake|ai[\s-]?slop|parece\s+(?:ai|ia)|es\s+(?:ai|ia)|hecho\s+con\s+(?:ai|ia)|generado\s+por\s+(?:ai|ia))\b/i;
+
+  function isAiCallout(text) {
+    return !!text && AI_CALLOUT_RE.test(text);
+  }
+
+  function clearAiHighlights() {
+    for (const el of document.querySelectorAll(".mrg-ai-flag")) {
+      el.classList.remove("mrg-ai-flag");
+    }
+    for (const el of document.querySelectorAll(".mrg-ai-flag-badge")) {
+      el.remove();
+    }
+  }
+
+  // Highlight comments that call out AI-generated content.
+  function onCheckAiComments() {
+    const root = commentsRoot();
+    const articles = findCommentArticles(root); // all loaded — no MAX_COMMENTS cap
+    if (!articles.length) {
+      toast("No comments found. Open a post's comments first.", true);
+      return;
+    }
+
+    clearAiHighlights();
+
+    const hits = [];
+    for (const article of articles) {
+      const author = getAuthor(article);
+      const text = getCommentText(article, author);
+      if (!isAiCallout(text)) continue;
+      article.classList.add("mrg-ai-flag");
+      if (!article.querySelector(".mrg-ai-flag-badge")) {
+        const badge = document.createElement("span");
+        badge.className = "mrg-ai-flag-badge";
+        badge.textContent = "AI callout";
+        article.prepend(badge);
+      }
+      hits.push({ article, author: author || "Unknown" });
+    }
+
+    if (!hits.length) {
+      toast(`No AI callouts in ${articles.length} loaded comment${articles.length === 1 ? "" : "s"}.`);
+      return;
+    }
+
+    try {
+      hits[0].article.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (_) {
+      hits[0].article.scrollIntoView(true);
+    }
+
+    const names = [...new Set(hits.map((h) => h.author))];
+    const preview = names.slice(0, 5).join(", ");
+    const more = names.length > 5 ? ` +${names.length - 5} more` : "";
+    toast(
+      `Found ${hits.length} AI callout${hits.length === 1 ? "" : "s"}: ${preview}${more}. Highlighted in orange.`
+    );
+  }
+
   // Like every visible comment that isn't already liked.
   async function onLikeAllComments(btn) {
     const root = commentsRoot();
@@ -585,10 +690,11 @@
     let skipped = 0;
     for (let i = 0; i < articles.length; i++) {
       btn.textContent = `Liking… (${i + 1}/${articles.length})`;
-      const toggle = findReactionToggle(articles[i]);
+      const article = articles[i];
+      const toggle = findReactionToggle(article);
       // Skip anything already reacted to (Like, Love, Haha, …) so we never
       // change or remove an existing reaction.
-      if (!toggle || isAlreadyReacted(toggle, articles[i])) {
+      if (!toggle || isAlreadyReacted(toggle, article)) {
         skipped++;
         continue;
       }
@@ -603,12 +709,14 @@
 
     btn.disabled = false;
     btn.textContent = original;
-    toast(
-      `Liked ${liked} comment${liked === 1 ? "" : "s"}${
-        skipped ? `, skipped ${skipped}` : ""
-      }.`,
-      liked === 0
-    );
+    const msg =
+      liked === 0 && skipped > 0
+        ? `All ${skipped} comment${skipped === 1 ? "" : "s"} already liked (or had no Like control).`
+        : `Liked ${liked} comment${liked === 1 ? "" : "s"}${
+            skipped ? `, skipped ${skipped}` : ""
+          }.`;
+    // "Everything already liked" is success, not an error.
+    toast(msg, liked === 0 && skipped === 0);
   }
 
   // Draft a reply to a single comment (the one whose inline button was clicked).
@@ -705,6 +813,27 @@
     document.body.appendChild(btn);
   }
 
+  function injectCheckAiButton() {
+    const existing = document.getElementById(CHECK_AI_BTN_ID);
+    const hasComments = findCommentArticles(commentsRoot()).length > 0;
+    if (!hasComments) {
+      if (existing) {
+        existing.remove();
+        clearAiHighlights();
+      }
+      return;
+    }
+    if (existing) return;
+
+    const btn = document.createElement("button");
+    btn.id = CHECK_AI_BTN_ID;
+    btn.type = "button";
+    btn.textContent = "🔍 Check AI comments";
+    btn.title = "Highlight comments that say the post/images look AI-generated";
+    btn.addEventListener("click", () => onCheckAiComments());
+    document.body.appendChild(btn);
+  }
+
   // Add a small "✨ AI reply" control next to each comment's native Reply link.
   function injectPerCommentButtons() {
     for (const article of findCommentArticles(commentsRoot())) {
@@ -734,6 +863,7 @@
     injectButton();
     injectCommentsButton();
     injectLikeAllButton();
+    injectCheckAiButton();
     injectPerCommentButtons();
     updateChatWindowButtons();
   }
