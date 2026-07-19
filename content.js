@@ -4,7 +4,10 @@
   const COMMENTS_BTN_ID = "mrg-comments-btn";
   const LIKE_ALL_BTN_ID = "mrg-like-all-btn";
   const CHECK_AI_BTN_ID = "mrg-check-ai-btn";
+  const SEARCH_BTN_ID = "mrg-search-btn";
+  const SEARCH_PANEL_ID = "mrg-search-panel";
   const AI_NAV_ID = "mrg-ai-nav";
+  const SEARCH_NAV_ID = "mrg-search-nav";
   const MAX_MESSAGES = 20;
   const MAX_COMMENTS = 30;
   const SIDEBAR_WIDTH = 360; // approx width of the chat list column
@@ -682,6 +685,27 @@
     hideAiNav();
   }
 
+  let searchHits = []; // [{ article, author, sig }]
+  let searchHitIndex = -1;
+  let lastSearchQuery = "";
+
+  function clearSearchHighlights() {
+    for (const el of document.querySelectorAll(".mrg-search-flag, .mrg-search-flag-active")) {
+      el.classList.remove("mrg-search-flag", "mrg-search-flag-active");
+    }
+    for (const el of document.querySelectorAll(".mrg-search-flag-badge")) {
+      el.remove();
+    }
+    searchHits = [];
+    searchHitIndex = -1;
+    hideSearchNav();
+  }
+
+  function hideSearchNav() {
+    const nav = document.getElementById(SEARCH_NAV_ID);
+    if (nav) nav.remove();
+  }
+
   function hideAiNav() {
     const nav = document.getElementById(AI_NAV_ID);
     if (nav) nav.remove();
@@ -800,22 +824,160 @@
     if (announce) toast(`${index + 1}/${aiHits.length}: ${author}`);
   }
 
-  // Highlight comments that call out AI-generated content.
-  function onCheckAiComments() {
+  function findCommentsScroller(root) {
+    const articles = findCommentArticles(root);
+    const start = articles[0] || (root === document ? document.body : root);
+    let p = start.parentElement;
+    let best = null;
+    while (p && p !== document.documentElement) {
+      const oy = getComputedStyle(p).overflowY;
+      if (
+        (oy === "auto" || oy === "scroll" || oy === "overlay") &&
+        p.scrollHeight > p.clientHeight + 8
+      ) {
+        best = p; // keep walking — prefer outermost scroller in the dialog
+      }
+      if (p === root) break;
+      p = p.parentElement;
+    }
+    return best;
+  }
+
+  // "View more comments", "View 12 replies", etc. inside the current comments root.
+  function findLoadMoreControls(root) {
+    const re =
+      /^(view\s+more\s+comments?|view\s+\d+\s+more\s+comments?|see\s+more\s+comments?|see\s+\d+\s+more\s+comments?|view\s+\d+\s+more|see\s+\d+\s+more|view\s+\d+\s+repl(?:y|ies)|see\s+\d+\s+more\s+repl(?:y|ies)|view\s+more\s+repl(?:y|ies)|see\s+more\s+repl(?:y|ies))$/i;
+    return [
+      ...root.querySelectorAll('div[role="button"], span[role="button"], a[role="link"]'),
+    ].filter((el) => {
+      if (!isVisible(el)) return false;
+      const owner = el.closest('[role="dialog"]');
+      if (root !== document && owner && owner !== root) return false;
+      const t = (el.textContent || "").trim().replace(/\s+/g, " ");
+      return re.test(t);
+    });
+  }
+
+  // Scroll + click "view more" until FB stops loading new comments/replies.
+  async function loadAllComments(root, onProgress) {
+    const scroller = findCommentsScroller(root);
+    let stableRounds = 0;
+    const MAX_ROUNDS = 120;
+    const STABLE_NEEDED = 4;
+
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      const before = findCommentArticles(root).length;
+      if (onProgress) onProgress(before, round);
+
+      let clicked = 0;
+      for (const btn of findLoadMoreControls(root)) {
+        try {
+          btn.click();
+          clicked++;
+          await sleep(280);
+        } catch (_) {}
+      }
+
+      if (scroller) {
+        scroller.scrollTop = scroller.scrollHeight;
+      } else {
+        const arts = findCommentArticles(root);
+        if (arts.length) scrollCommentIntoView(arts[arts.length - 1]);
+      }
+
+      await sleep(550);
+
+      const after = findCommentArticles(root).length;
+      if (after > before) {
+        stableRounds = 0;
+        continue;
+      }
+
+      // No growth yet — wait a beat (lazy load / reply expand can lag).
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      await sleep(clicked > 0 ? 900 : 700);
+      const again = findCommentArticles(root).length;
+      if (again > before) {
+        stableRounds = 0;
+      } else {
+        stableRounds++;
+        if (stableRounds >= STABLE_NEEDED) break;
+      }
+    }
+
+    if (scroller) scroller.scrollTop = 0;
+  }
+
+  function flagAiCalloutArticle(article, author, hits, hitSigs) {
+    const text = getCommentText(article, author);
+    if (!isAiCallout(text)) return;
+    const sig = `${author || ""}\0${text}`;
+    article.classList.add("mrg-ai-flag");
+    if (!article.querySelector(".mrg-ai-flag-badge")) {
+      const badge = document.createElement("span");
+      badge.className = "mrg-ai-flag-badge";
+      badge.textContent = "AI/fake";
+      article.prepend(badge);
+    }
+    if (hitSigs.has(sig)) {
+      // Same comment re-rendered — refresh the live node on an existing hit.
+      const existing = hits.find((h) => h.sig === sig);
+      if (existing) existing.article = article;
+      return;
+    }
+    hitSigs.add(sig);
+    hits.push({ article, author: author || "Unknown", sig });
+  }
+
+  // Load every lazy comment, then highlight AI/fake callouts.
+  async function onCheckAiComments(btn) {
     const root = commentsRoot();
-    const articles = findCommentArticles(root); // all loaded — no MAX_COMMENTS cap
-    if (!articles.length) {
+    if (!findCommentArticles(root).length) {
       toast("No comments found. Open a post's comments first.", true);
       return;
     }
 
+    clearSearchHighlights();
     clearAiHighlights();
 
+    const original = btn?.textContent || "🔍 Check AI comments";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Loading comments…";
+    }
+
     const hits = [];
-    for (const article of articles) {
+    const hitSigs = new Set();
+    const scanned = new WeakSet();
+
+    const scanVisible = () => {
+      for (const article of findCommentArticles(root)) {
+        if (scanned.has(article)) continue;
+        scanned.add(article);
+        flagAiCalloutArticle(article, getAuthor(article), hits, hitSigs);
+      }
+    };
+
+    try {
+      await loadAllComments(root, (count) => {
+        if (btn) btn.textContent = `Loading… (${count})`;
+        scanVisible(); // catch hits before FB virtualizes them away
+      });
+      scanVisible();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = original;
+      }
+    }
+
+    // Refresh live node refs after scroll-to-top (FB may remount rows).
+    const bySig = new Map(hits.map((h) => [h.sig, h]));
+    for (const article of findCommentArticles(root)) {
       const author = getAuthor(article);
       const text = getCommentText(article, author);
       if (!isAiCallout(text)) continue;
+      const sig = `${author || ""}\0${text}`;
       article.classList.add("mrg-ai-flag");
       if (!article.querySelector(".mrg-ai-flag-badge")) {
         const badge = document.createElement("span");
@@ -823,25 +985,312 @@
         badge.textContent = "AI/fake";
         article.prepend(badge);
       }
-      hits.push({ article, author: author || "Unknown" });
+      if (bySig.has(sig)) {
+        bySig.get(sig).article = article;
+      } else {
+        const h = { article, author: author || "Unknown", sig };
+        bySig.set(sig, h);
+        hits.push(h);
+        hitSigs.add(sig);
+      }
     }
 
+    const totalComments = findCommentArticles(root).length;
+    const navHits = hits.filter((h) => h.article && h.article.isConnected);
+
     if (!hits.length) {
-      toast(`No AI callouts in ${articles.length} loaded comment${articles.length === 1 ? "" : "s"}.`);
+      toast(
+        `No AI/fake callouts in ${totalComments} comment${totalComments === 1 ? "" : "s"}.`
+      );
       return;
     }
 
-    aiHits = hits;
+    aiHits = navHits.length ? navHits : hits;
     aiHitIndex = 0;
     ensureAiNav();
     updateAiNav();
-    focusAiHit(0);
+    if (aiHits[0]?.article?.isConnected) focusAiHit(0);
 
     const names = [...new Set(hits.map((h) => h.author))];
     const preview = names.slice(0, 5).join(", ");
     const more = names.length > 5 ? ` +${names.length - 5} more` : "";
     toast(
-      `Found ${hits.length} AI callout${hits.length === 1 ? "" : "s"}: ${preview}${more}. Use ▲/▼ to jump.`
+      `Found ${hits.length} AI/fake callout${hits.length === 1 ? "" : "s"} (loaded ${totalComments} comments): ${preview}${more}. Use ▲/▼ to jump.`
+    );
+  }
+
+  function commentMatchesQuery(text, query) {
+    if (!text || !query) return false;
+    return text.toLowerCase().includes(query.toLowerCase());
+  }
+
+  function flagSearchMatchArticle(article, author, query, hits, hitSigs) {
+    const text = getCommentText(article, author);
+    if (!commentMatchesQuery(text, query)) return;
+    const sig = `${author || ""}\0${text}`;
+    article.classList.add("mrg-search-flag");
+    if (!article.querySelector(".mrg-search-flag-badge")) {
+      const badge = document.createElement("span");
+      badge.className = "mrg-search-flag-badge";
+      badge.textContent = "Match";
+      article.prepend(badge);
+    }
+    if (hitSigs.has(sig)) {
+      const existing = hits.find((h) => h.sig === sig);
+      if (existing) existing.article = article;
+      return;
+    }
+    hitSigs.add(sig);
+    hits.push({ article, author: author || "Unknown", sig });
+  }
+
+  function updateSearchNav() {
+    const nav = document.getElementById(SEARCH_NAV_ID);
+    if (!nav) return;
+    const label = nav.querySelector(".mrg-search-nav-label");
+    if (label) {
+      label.textContent =
+        searchHits.length === 0
+          ? "0 / 0"
+          : `${searchHitIndex + 1} / ${searchHits.length}`;
+    }
+    const prev = nav.querySelector(".mrg-search-nav-prev");
+    const next = nav.querySelector(".mrg-search-nav-next");
+    if (prev) prev.disabled = searchHits.length <= 1;
+    if (next) next.disabled = searchHits.length <= 1;
+  }
+
+  function ensureSearchNav() {
+    let nav = document.getElementById(SEARCH_NAV_ID);
+    if (nav) return nav;
+
+    nav = document.createElement("div");
+    nav.id = SEARCH_NAV_ID;
+
+    const prev = document.createElement("button");
+    prev.type = "button";
+    prev.className = "mrg-search-nav-prev";
+    prev.title = "Previous match";
+    prev.textContent = "▲";
+    prev.addEventListener("click", () => jumpSearchHit(-1));
+
+    const label = document.createElement("span");
+    label.className = "mrg-search-nav-label";
+    label.textContent = "0 / 0";
+
+    const next = document.createElement("button");
+    next.type = "button";
+    next.className = "mrg-search-nav-next";
+    next.title = "Next match";
+    next.textContent = "▼";
+    next.addEventListener("click", () => jumpSearchHit(1));
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "mrg-search-nav-close";
+    close.title = "Clear search highlights";
+    close.textContent = "✕";
+    close.addEventListener("click", () => clearSearchHighlights());
+
+    nav.append(prev, label, next, close);
+    document.body.appendChild(nav);
+    return nav;
+  }
+
+  function pruneSearchHits() {
+    searchHits = searchHits.filter((h) => h.article && h.article.isConnected);
+    if (searchHitIndex >= searchHits.length) searchHitIndex = searchHits.length - 1;
+  }
+
+  function jumpSearchHit(delta) {
+    pruneSearchHits();
+    if (!searchHits.length) {
+      hideSearchNav();
+      return;
+    }
+    if (searchHitIndex < 0) searchHitIndex = 0;
+    else searchHitIndex = (searchHitIndex + delta + searchHits.length) % searchHits.length;
+    focusSearchHit(searchHitIndex, true);
+  }
+
+  function focusSearchHit(index, announce) {
+    pruneSearchHits();
+    if (!searchHits.length || index < 0 || index >= searchHits.length) return;
+
+    for (const h of searchHits) h.article.classList.remove("mrg-search-flag-active");
+    searchHitIndex = index;
+    const { article, author } = searchHits[index];
+    article.classList.add("mrg-search-flag-active");
+    scrollCommentIntoView(article);
+    updateSearchNav();
+    if (announce) toast(`${index + 1}/${searchHits.length}: ${author}`);
+  }
+
+  function hideSearchPanel() {
+    const panel = document.getElementById(SEARCH_PANEL_ID);
+    if (panel) panel.remove();
+  }
+
+  function ensureSearchPanel() {
+    let panel = document.getElementById(SEARCH_PANEL_ID);
+    if (panel) return panel;
+
+    panel = document.createElement("div");
+    panel.id = SEARCH_PANEL_ID;
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "mrg-search-input";
+    input.placeholder = "Search comments…";
+    input.value = lastSearchQuery;
+    input.autocomplete = "off";
+
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "mrg-search-go";
+    go.textContent = "Search";
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "mrg-search-panel-close";
+    close.title = "Close";
+    close.textContent = "✕";
+    close.addEventListener("click", () => hideSearchPanel());
+
+    const run = () => {
+      const q = (input.value || "").trim();
+      if (!q) {
+        toast("Enter a word or phrase to search.", true);
+        input.focus();
+        return;
+      }
+      const btn = document.getElementById(SEARCH_BTN_ID);
+      onSearchComments(btn, q);
+    };
+
+    go.addEventListener("click", run);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        run();
+      } else if (e.key === "Escape") {
+        hideSearchPanel();
+      }
+    });
+
+    panel.append(input, go, close);
+    document.body.appendChild(panel);
+    return panel;
+  }
+
+  function openSearchPanel() {
+    if (!findCommentArticles(commentsRoot()).length) {
+      toast("No comments found. Open a post's comments first.", true);
+      return;
+    }
+    const panel = ensureSearchPanel();
+    const input = panel.querySelector(".mrg-search-input");
+    if (input) {
+      input.value = lastSearchQuery;
+      input.focus();
+      input.select();
+    }
+  }
+
+  // Load every lazy comment, then highlight matches for a word/phrase.
+  async function onSearchComments(btn, query) {
+    const q = (query || "").trim();
+    if (!q) {
+      toast("Enter a word or phrase to search.", true);
+      return;
+    }
+
+    const root = commentsRoot();
+    if (!findCommentArticles(root).length) {
+      toast("No comments found. Open a post's comments first.", true);
+      return;
+    }
+
+    lastSearchQuery = q;
+    clearAiHighlights();
+    clearSearchHighlights();
+
+    const original = btn?.textContent || "🔎 Search comments";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Loading comments…";
+    }
+    const goBtn = document.querySelector(`#${SEARCH_PANEL_ID} .mrg-search-go`);
+    if (goBtn) goBtn.disabled = true;
+
+    const hits = [];
+    const hitSigs = new Set();
+    const scanned = new WeakSet();
+
+    const scanVisible = () => {
+      for (const article of findCommentArticles(root)) {
+        if (scanned.has(article)) continue;
+        scanned.add(article);
+        flagSearchMatchArticle(article, getAuthor(article), q, hits, hitSigs);
+      }
+    };
+
+    try {
+      await loadAllComments(root, (count) => {
+        if (btn) btn.textContent = `Loading… (${count})`;
+        scanVisible();
+      });
+      scanVisible();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = original;
+      }
+      if (goBtn) goBtn.disabled = false;
+    }
+
+    const bySig = new Map(hits.map((h) => [h.sig, h]));
+    for (const article of findCommentArticles(root)) {
+      const author = getAuthor(article);
+      const text = getCommentText(article, author);
+      if (!commentMatchesQuery(text, q)) continue;
+      const sig = `${author || ""}\0${text}`;
+      article.classList.add("mrg-search-flag");
+      if (!article.querySelector(".mrg-search-flag-badge")) {
+        const badge = document.createElement("span");
+        badge.className = "mrg-search-flag-badge";
+        badge.textContent = "Match";
+        article.prepend(badge);
+      }
+      if (bySig.has(sig)) {
+        bySig.get(sig).article = article;
+      } else {
+        const h = { article, author: author || "Unknown", sig };
+        bySig.set(sig, h);
+        hits.push(h);
+        hitSigs.add(sig);
+      }
+    }
+
+    const totalComments = findCommentArticles(root).length;
+    const navHits = hits.filter((h) => h.article && h.article.isConnected);
+
+    if (!hits.length) {
+      toast(`No matches for “${q}” in ${totalComments} comment${totalComments === 1 ? "" : "s"}.`);
+      return;
+    }
+
+    searchHits = navHits.length ? navHits : hits;
+    searchHitIndex = 0;
+    ensureSearchNav();
+    updateSearchNav();
+    if (searchHits[0]?.article?.isConnected) focusSearchHit(0);
+
+    const names = [...new Set(hits.map((h) => h.author))];
+    const preview = names.slice(0, 5).join(", ");
+    const more = names.length > 5 ? ` +${names.length - 5} more` : "";
+    toast(
+      `Found ${hits.length} match${hits.length === 1 ? "" : "es"} for “${q}” (loaded ${totalComments} comments): ${preview}${more}. Use ▲/▼ to jump.`
     );
   }
 
@@ -1000,8 +1449,31 @@
     btn.id = CHECK_AI_BTN_ID;
     btn.type = "button";
     btn.textContent = "🔍 Check AI comments";
-    btn.title = "Highlight comments that say the post/images look AI-generated";
-    btn.addEventListener("click", () => onCheckAiComments());
+    btn.title =
+      "Load all comments, then highlight ones that say the post/images look AI-generated or fake";
+    btn.addEventListener("click", () => onCheckAiComments(btn));
+    document.body.appendChild(btn);
+  }
+
+  function injectSearchButton() {
+    const existing = document.getElementById(SEARCH_BTN_ID);
+    const hasComments = findCommentArticles(commentsRoot()).length > 0;
+    if (!hasComments) {
+      if (existing) {
+        existing.remove();
+        hideSearchPanel();
+        clearSearchHighlights();
+      }
+      return;
+    }
+    if (existing) return;
+
+    const btn = document.createElement("button");
+    btn.id = SEARCH_BTN_ID;
+    btn.type = "button";
+    btn.textContent = "🔎 Search comments";
+    btn.title = "Load all comments and search for a word or phrase";
+    btn.addEventListener("click", () => openSearchPanel());
     document.body.appendChild(btn);
   }
 
@@ -1035,6 +1507,7 @@
     injectCommentsButton();
     injectLikeAllButton();
     injectCheckAiButton();
+    injectSearchButton();
     injectPerCommentButtons();
     updateChatWindowButtons();
   }

@@ -1,6 +1,7 @@
 #mrg-comments-btn,
 #mrg-like-all-btn,
 #mrg-check-ai-btn,
+#mrg-search-btn,
 .mrg-window-btn {
   position: fixed;
   right: 24px;
@@ -25,6 +26,7 @@
 #mrg-comments-btn:hover,
 #mrg-like-all-btn:hover,
 #mrg-check-ai-btn:hover,
+#mrg-search-btn:hover,
 .mrg-window-btn:hover {
   transform: translateY(-1px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
@@ -33,6 +35,7 @@
 #mrg-comments-btn:active,
 #mrg-like-all-btn:active,
 #mrg-check-ai-btn:active,
+#mrg-search-btn:active,
 .mrg-window-btn:active {
   transform: translateY(0);
 }
@@ -40,12 +43,13 @@
 #mrg-comments-btn:disabled,
 #mrg-like-all-btn:disabled,
 #mrg-check-ai-btn:disabled,
+#mrg-search-btn:disabled,
 .mrg-window-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-/* Stack: Reply (90) → Like all (140) → Check AI (190). */
+/* Stack: Reply (90) → Like all (140) → Check AI (190) → Search (240). */
 #mrg-like-all-btn {
   bottom: 140px;
 }
@@ -53,6 +57,11 @@
 #mrg-check-ai-btn {
   bottom: 190px;
   background: linear-gradient(135deg, #e67e22, #c0392b);
+}
+
+#mrg-search-btn {
+  bottom: 240px;
+  background: linear-gradient(135deg, #0f9d58, #137333);
 }
 
 /* Generate reply: an icon-only button sitting inline next to the composer's
@@ -115,7 +124,7 @@
 #mrg-toast {
   position: fixed;
   right: 24px;
-  bottom: 300px;
+  bottom: 400px;
   z-index: 2147483647;
   max-width: 320px;
   padding: 10px 14px;
@@ -140,11 +149,91 @@
   background: #b3261e;
 }
 
-/* Prev/next jumper for AI callout hits — sits above Check AI. */
-#mrg-ai-nav {
+/* Search query panel — above Search button. */
+#mrg-search-panel {
   position: fixed;
   right: 24px;
-  bottom: 240px;
+  bottom: 290px;
+  z-index: 2147483647;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 20px;
+  background: #1c1e21;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+#mrg-search-panel .mrg-search-input {
+  width: 180px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+
+#mrg-search-panel .mrg-search-input::placeholder {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+#mrg-search-panel .mrg-search-input:focus {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+#mrg-search-panel .mrg-search-go {
+  padding: 7px 12px;
+  border: none;
+  border-radius: 14px;
+  background: #0f9d58;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+#mrg-search-panel .mrg-search-go:hover:not(:disabled) {
+  background: #137333;
+}
+
+#mrg-search-panel .mrg-search-go:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+#mrg-search-panel .mrg-search-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+#mrg-search-panel .mrg-search-panel-close:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* Prev/next jumper for AI / search hits. */
+#mrg-ai-nav,
+#mrg-search-nav {
+  position: fixed;
+  right: 24px;
+  bottom: 340px;
   z-index: 2147483647;
   display: inline-flex;
   align-items: center;
@@ -159,7 +248,8 @@
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
 }
 
-#mrg-ai-nav button {
+#mrg-ai-nav button,
+#mrg-search-nav button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -181,26 +271,34 @@
   background: #e67e22;
 }
 
-#mrg-ai-nav button:disabled {
+#mrg-search-nav button:hover:not(:disabled) {
+  background: #0f9d58;
+}
+
+#mrg-ai-nav button:disabled,
+#mrg-search-nav button:disabled {
   opacity: 0.35;
   cursor: default;
 }
 
-#mrg-ai-nav .mrg-ai-nav-label {
+#mrg-ai-nav .mrg-ai-nav-label,
+#mrg-search-nav .mrg-search-nav-label {
   min-width: 52px;
   padding: 0 4px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-#mrg-ai-nav .mrg-ai-nav-close {
+#mrg-ai-nav .mrg-ai-nav-close,
+#mrg-search-nav .mrg-search-nav-close {
   margin-left: 2px;
   background: transparent;
   font-size: 14px;
   opacity: 0.7;
 }
 
-#mrg-ai-nav .mrg-ai-nav-close:hover {
+#mrg-ai-nav .mrg-ai-nav-close:hover,
+#mrg-search-nav .mrg-search-nav-close:hover {
   opacity: 1;
   background: rgba(255, 255, 255, 0.12);
 }
@@ -226,6 +324,35 @@
   padding: 2px 8px;
   border-radius: 999px;
   background: #e67e22;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+
+/* Search match highlights (green, distinct from AI/fake orange). */
+.mrg-search-flag {
+  outline: 3px solid #0f9d58 !important;
+  outline-offset: 4px;
+  border-radius: 8px;
+  background: rgba(15, 157, 88, 0.12) !important;
+}
+
+.mrg-search-flag-active {
+  outline: 3px solid #00c853 !important;
+  outline-offset: 4px;
+  background: rgba(0, 200, 83, 0.18) !important;
+  box-shadow: 0 0 0 6px rgba(0, 200, 83, 0.15);
+}
+
+.mrg-search-flag-badge {
+  display: inline-block;
+  margin: 4px 0 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #0f9d58;
   color: #fff;
   font-size: 11px;
   font-weight: 700;
